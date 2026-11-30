@@ -2,12 +2,12 @@
 
 import Image from "next/image";
 import {
-  Archive, ArrowLeftRight, Bell, Boxes, BriefcaseBusiness,
+  Archive, ArrowLeftRight, Bell, Boxes, BriefcaseBusiness, CloudUpload,
   Building2, CalendarClock, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight,
-  CircleHelp, ClipboardCheck, Clock3, Command, Database, Download, Eye,
-  FileArchive, FileClock, FilePlus2, FileSearch, FileText, FolderClosed, FolderOpen,
+  CircleHelp, ClipboardCheck, Clock3, Command, Database, Download, Eye, File,
+  FileArchive, FileClock, FilePlus2, FileSearch, FileText, FolderClosed, FolderOpen, GripVertical,
   Gauge, HardDrive, History, LayoutDashboard, LockKeyhole, LogOut, Menu, MoreHorizontal,
-  PackageOpen, Plus, Search, Settings2, ShieldCheck, SlidersHorizontal, Upload, Users,
+  MapPinned, PackageOpen, Plus, RefreshCw, Search, Settings2, ShieldCheck, SlidersHorizontal, Upload, Users,
   X, XCircle,
 } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -19,13 +19,35 @@ import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import {
   archiveLocations, categories, createDemoState, demoUsers, departments, DemoState,
-  DocumentRecord, FolderRecord, organizations, retentionPolicies,
+  ArchivedAttachment, DirectorySubsidiary, DocumentRecord, FolderRecord, NominativeRecord,
+  organizations, retentionPolicies, TraceRecord,
 } from "@/lib/demo-data";
+import { readLocalAttachment, saveLocalAttachment } from "@/lib/local-attachments";
 
 type IconType = typeof LayoutDashboard;
 type UserProfile = (typeof demoUsers)[number];
 type ModalKind = "folder" | "document" | "loan" | "details" | "role" | null;
-type ViewKey = "dashboard" | "folders" | "documents" | "scan" | "physical" | "loans" | "workflows" | "search" | "users" | "organizations" | "retention" | "audit" | "reports" | "settings";
+type ViewKey = "dashboard" | "folders" | "documents" | "scan" | "physical" | "loans" | "workflows" | "search" | "users" | "organizations" | "retention" | "audit" | "reports" | "settings" | "nominative";
+type FileTheme = "mac" | "windows" | "linux";
+type AppTheme = "light" | "dark" | "ocean";
+type Language = "fr" | "en" | "ar";
+type CustomMenu = { id: string; label: string; view: ViewKey };
+type CustomModule = CustomMenu & { description: string };
+type DashboardWidgetKey = "trend" | "category" | "tasks" | "department" | "recent" | "activity";
+type ClientPreferences = {
+  fileTheme: FileTheme;
+  dashboardOrder: DashboardWidgetKey[];
+  customMenus: CustomMenu[];
+  customModules: CustomModule[];
+  theme: AppTheme;
+  textScale: number;
+  iconScale: number;
+  language: Language;
+};
+const defaultDashboardOrder: DashboardWidgetKey[] = ["trend", "category", "tasks", "department", "recent", "activity"];
+const dashboardWidgetKeys: DashboardWidgetKey[] = ["trend", "category", "tasks", "department", "recent", "activity"];
+const allowedTextScales = [0.9, 1.05, 1.15, 1.25];
+const allowedIconScales = [0.85, 1.1, 1.2, 1.3];
 const formSchema = z.object({
   title: z.string().max(240),
   category: z.string().min(1),
@@ -61,10 +83,93 @@ const navigation: { label: string; key: ViewKey; icon: IconType; group: string }
   { label: "Utilisateurs", key: "users", icon: Users, group: "Administration" },
   { label: "Organisations", key: "organizations", icon: Building2, group: "Administration" },
   { label: "Paramètres", key: "settings", icon: Settings2, group: "Administration" },
+  { label: "Espace nominatif", key: "nominative", icon: LockKeyhole, group: "Données sensibles" },
 ];
 
 const chartColors = ["#183b5b", "#2563eb", "#16845b", "#d97706", "#7c8da3", "#5a7b98"];
 const formatNumber = (value: number) => new Intl.NumberFormat("fr-FR").format(value);
+
+const localizedViews: Record<Language, Record<ViewKey, string>> = {
+  fr: {
+    dashboard: "Tableau de bord", folders: "Dossiers", documents: "Documents", scan: "Numérisation",
+    physical: "Archives physiques", loans: "Prêts & retours", workflows: "Validations", search: "Recherche",
+    users: "Utilisateurs", organizations: "Organisations", retention: "Conservation", audit: "Journal d'audit",
+    reports: "Rapports", settings: "Paramètres", nominative: "Espace nominatif",
+  },
+  en: {
+    dashboard: "Dashboard", folders: "Folders", documents: "Documents", scan: "Scanning",
+    physical: "Physical archives", loans: "Loans & returns", workflows: "Approvals", search: "Search",
+    users: "Users", organizations: "Organizations", retention: "Retention", audit: "Audit log",
+    reports: "Reports", settings: "Settings", nominative: "Confidential records",
+  },
+  ar: {
+    dashboard: "لوحة التحكم", folders: "الملفات", documents: "الوثائق", scan: "المسح الرقمي",
+    physical: "الأرشيف الورقي", loans: "الإعارة والإرجاع", workflows: "المصادقات", search: "البحث",
+    users: "المستخدمون", organizations: "المؤسسات", retention: "مدة الحفظ", audit: "سجل التدقيق",
+    reports: "التقارير", settings: "الإعدادات", nominative: "الملفات الشخصية السرية",
+  },
+};
+
+function organizationNavigation(language: Language) {
+  const translated = localizedViews[language];
+  const groups = language === "en"
+    ? { "Espace de travail": "Workspace", "Gestion documentaire": "Records management", "Archives physiques": "Physical archives", Pilotage: "Operations", Administration: "Administration", "Données sensibles": "Sensitive data" }
+    : language === "ar"
+      ? { "Espace de travail": "مساحة العمل", "Gestion documentaire": "إدارة الوثائق", "Archives physiques": "الأرشيف الورقي", Pilotage: "سير العمل", Administration: "الإدارة", "Données sensibles": "بيانات حساسة" }
+      : {};
+  return navigation.map((item) => ({
+    ...item,
+    label: translated[item.key],
+    group: groups[item.group as keyof typeof groups] ?? item.group,
+  }));
+}
+
+function localizedText(language: Language, french: string, english: string, arabic: string) {
+  return language === "en" ? english : language === "ar" ? arabic : french;
+}
+
+function readClientPreferences(organizationId: string): ClientPreferences {
+  const raw = window.localStorage.getItem(`archivia-demo-preferences-${organizationId}`);
+  if (!raw) return { fileTheme: "mac", dashboardOrder: defaultDashboardOrder, customMenus: [], customModules: [], theme: "light", textScale: 1.05, iconScale: 1.1, language: "fr" };
+  const parsed = JSON.parse(raw) as Partial<ClientPreferences>;
+  const fileTheme: FileTheme = parsed.fileTheme === "windows" || parsed.fileTheme === "linux" ? parsed.fileTheme : "mac";
+  const theme: AppTheme = parsed.theme === "dark" || parsed.theme === "ocean" ? parsed.theme : "light";
+  const language: Language = parsed.language === "en" || parsed.language === "ar" ? parsed.language : "fr";
+  const textScale = allowedTextScales.includes(parsed.textScale ?? 1.05) ? parsed.textScale ?? 1.05 : 1.05;
+  const iconScale = allowedIconScales.includes(parsed.iconScale ?? 1.1) ? parsed.iconScale ?? 1.1 : 1.1;
+  const dashboardOrder = Array.isArray(parsed.dashboardOrder)
+    ? [...new Set(parsed.dashboardOrder.filter((key): key is DashboardWidgetKey => dashboardWidgetKeys.includes(key as DashboardWidgetKey)))]
+    : [];
+  const customMenus = Array.isArray(parsed.customMenus)
+    ? parsed.customMenus.filter((item): item is CustomMenu => (
+      Boolean(item)
+      && typeof item.id === "string"
+      && typeof item.label === "string"
+      && item.label.trim().length > 0
+      && navigation.some((entry) => entry.key === item.view)
+    ))
+    : [];
+  const customModules = Array.isArray(parsed.customModules)
+    ? parsed.customModules.filter((item): item is CustomModule => (
+      Boolean(item)
+      && typeof item.id === "string"
+      && typeof item.label === "string"
+      && item.label.trim().length > 0
+      && typeof item.description === "string"
+      && navigation.some((entry) => entry.key === item.view)
+    ))
+    : [];
+  return {
+    fileTheme,
+    dashboardOrder: [...dashboardOrder, ...defaultDashboardOrder.filter((key) => !dashboardOrder.includes(key))],
+    customMenus,
+    customModules,
+    theme,
+    textScale,
+    iconScale,
+    language,
+  };
+}
 
 function initials(name: string) {
   return name.split(" ").slice(0, 2).map((part) => part[0]).join("").toUpperCase();
@@ -77,7 +182,17 @@ function readStoredData(organizationId: string): DemoState {
   if (!Array.isArray(parsed.folders) || !Array.isArray(parsed.documents) || !Array.isArray(parsed.loans) || !Array.isArray(parsed.activities)) {
     throw new Error("Les données locales de démonstration sont illisibles. Réinitialisez la démonstration.");
   }
-  return parsed;
+  const defaults = createDemoState(organizationId);
+  return {
+    ...defaults,
+    ...parsed,
+    subsidiaries: Array.isArray(parsed.subsidiaries) ? parsed.subsidiaries : defaults.subsidiaries,
+    subsidiaryAttachments: Array.isArray(parsed.subsidiaryAttachments) ? parsed.subsidiaryAttachments : [],
+    directoryTrace: Array.isArray(parsed.directoryTrace) ? parsed.directoryTrace : [],
+    nominativeRecords: Array.isArray(parsed.nominativeRecords) ? parsed.nominativeRecords : [],
+    nominativeAttachments: Array.isArray(parsed.nominativeAttachments) ? parsed.nominativeAttachments : [],
+    nominativeTrace: Array.isArray(parsed.nominativeTrace) ? parsed.nominativeTrace : [],
+  };
 }
 
 function StatCard({ title, value, note, icon: Icon, tone, action }: {
@@ -115,6 +230,14 @@ export default function ArchiviaApp() {
   const [profileMenu, setProfileMenu] = useState(false);
   const [departmentFilter, setDepartmentFilter] = useState("Tous les services");
   const [statusFilter, setStatusFilter] = useState("Tous les statuts");
+  const [fileTheme, setFileTheme] = useState<FileTheme>("mac");
+  const [theme, setTheme] = useState<AppTheme>("light");
+  const [textScale, setTextScale] = useState(1.05);
+  const [iconScale, setIconScale] = useState(1.1);
+  const [language, setLanguage] = useState<Language>("fr");
+  const [dashboardOrder, setDashboardOrder] = useState<DashboardWidgetKey[]>(defaultDashboardOrder);
+  const [customMenus, setCustomMenus] = useState<CustomMenu[]>([]);
+  const [customModules, setCustomModules] = useState<CustomModule[]>([]);
   const [formError, setFormError] = useState("");
   const [chosenFile, setChosenFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -141,6 +264,15 @@ export default function ArchiviaApp() {
         const savedOrg = organizations.some((organization) => organization.id === storedOrg) ? storedOrg as string : organizations[0].id;
         setOrgId(savedOrg);
         setData(readStoredData(savedOrg));
+        const preferences = readClientPreferences(savedOrg);
+        setFileTheme(preferences.fileTheme);
+        setTheme(preferences.theme);
+        setTextScale(preferences.textScale);
+        setIconScale(preferences.iconScale);
+        setLanguage(preferences.language);
+        setDashboardOrder(preferences.dashboardOrder);
+        setCustomMenus(preferences.customMenus);
+        setCustomModules(preferences.customModules);
         setSignedIn(window.localStorage.getItem("archivia-demo-session") === "active");
         const savedProfileKey = window.localStorage.getItem("archivia-demo-profile");
         if (savedProfileKey) setSelectedProfile(demoUsers.find((profile) => profile.key === savedProfileKey) ?? demoUsers[0]);
@@ -164,6 +296,22 @@ export default function ArchiviaApp() {
     }
     return () => { if (timer !== undefined) window.clearTimeout(timer); };
   }, [data, orgId, ready]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let timer: number | undefined;
+    try {
+      window.localStorage.setItem(`archivia-demo-preferences-${orgId}`, JSON.stringify({ fileTheme, dashboardOrder, customMenus, customModules, theme, textScale, iconScale, language }));
+    } catch {
+      timer = window.setTimeout(() => setToast("Le navigateur ne peut pas enregistrer les préférences de cet espace."), 0);
+    }
+    return () => { if (timer !== undefined) window.clearTimeout(timer); };
+  }, [customMenus, customModules, dashboardOrder, fileTheme, iconScale, language, orgId, ready, textScale, theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
+  }, [language]);
 
   useEffect(() => {
     if (!toast) return;
@@ -196,6 +344,15 @@ export default function ArchiviaApp() {
     try {
       setOrgId(id);
       setData(readStoredData(id));
+      const preferences = readClientPreferences(id);
+      setFileTheme(preferences.fileTheme);
+      setTheme(preferences.theme);
+      setTextScale(preferences.textScale);
+      setIconScale(preferences.iconScale);
+      setLanguage(preferences.language);
+      setDashboardOrder(preferences.dashboardOrder);
+      setCustomMenus(preferences.customMenus);
+      setCustomModules(preferences.customModules);
       setView("dashboard");
       notify(`Espace ${organizations.find((organization) => organization.id === id)?.name ?? "organisation"} ouvert.`);
     } catch {
@@ -242,11 +399,149 @@ export default function ArchiviaApp() {
     setModal("document");
   }
 
+  function openFolderDetails(folder: FolderRecord) {
+    setSelectedDocument(null);
+    form.reset({ ...emptyFormValues, title: folder.title, category: folder.category, department: folder.department, folderId: folder.id });
+    setModal("details");
+  }
+
   function addActivity(action: string, subject: string) {
     setData((current) => ({
       ...current,
       activities: [{ actor: selectedProfile.name, action, subject, time: "À l'instant" }, ...current.activities].slice(0, 20),
     }));
+  }
+
+  function makeTrace(action: string, subject: string): TraceRecord {
+    return {
+      id: crypto.randomUUID(),
+      actor: selectedProfile.name,
+      action,
+      subject,
+      time: new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeStyle: "short" }).format(new Date()),
+    };
+  }
+
+  function createDirectorySubsidiary(values: Omit<DirectorySubsidiary, "id">) {
+    const subsidiary = { ...values, id: `${orgId}-subsidiary-${crypto.randomUUID()}` };
+    const trace = makeTrace("a créé la fiche de filiale", subsidiary.name);
+    setData((current) => ({
+      ...current,
+      subsidiaries: [subsidiary, ...current.subsidiaries],
+      directoryTrace: [trace, ...current.directoryTrace],
+    }));
+    notify(`Fiche de filiale « ${subsidiary.name} » créée.`);
+  }
+
+  async function archiveDirectoryAttachment(subsidiaryId: string, title: string, file: File) {
+    const allowedTypes = ["application/pdf", "image/jpeg", "image/png", "image/tiff"];
+    if (!allowedTypes.includes(file.type) || file.size > 20 * 1024 * 1024) {
+      notify("Formats acceptés : PDF, JPG, PNG ou TIFF (20 Mo maximum).");
+      return;
+    }
+    const subsidiary = data.subsidiaries.find((item) => item.id === subsidiaryId);
+    if (!subsidiary) {
+      notify("Cette filiale n’est plus disponible dans le répertoire.");
+      return;
+    }
+    const attachment: ArchivedAttachment = {
+      id: crypto.randomUUID(),
+      parentId: subsidiaryId,
+      reference: `FIL-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      title: title.trim() || file.name,
+      fileName: file.name,
+      mimeType: file.type,
+      size: file.size,
+      archivedAt: new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeStyle: "short" }).format(new Date()),
+      archivedBy: selectedProfile.name,
+    };
+    try {
+      await saveLocalAttachment(`${orgId}:directory:${attachment.id}`, file);
+      const trace = makeTrace("a archivé un document", `${attachment.reference} · ${subsidiary.name}`);
+      setData((current) => ({
+        ...current,
+        subsidiaryAttachments: [attachment, ...current.subsidiaryAttachments],
+        directoryTrace: [trace, ...current.directoryTrace],
+      }));
+      notify(`Document archivé dans la fiche de ${subsidiary.name}.`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Impossible d’archiver ce fichier localement.");
+    }
+  }
+
+  function createNominativeRecord(values: Omit<NominativeRecord, "id" | "reference" | "createdAt" | "createdBy">) {
+    const record: NominativeRecord = {
+      ...values,
+      id: `${orgId}-nominative-${crypto.randomUUID()}`,
+      reference: `NOM-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      createdAt: new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeStyle: "short" }).format(new Date()),
+      createdBy: selectedProfile.name,
+    };
+    const trace = makeTrace("a créé un dossier nominatif", record.reference);
+    setData((current) => ({
+      ...current,
+      nominativeRecords: [record, ...current.nominativeRecords],
+      nominativeTrace: [trace, ...current.nominativeTrace],
+    }));
+    notify(`Dossier nominatif ${record.reference} créé dans l’espace séparé.`);
+  }
+
+  async function archiveNominativeAttachment(recordId: string, title: string, file: File) {
+    const allowedTypes = ["application/pdf", "image/jpeg", "image/png", "image/tiff"];
+    if (!allowedTypes.includes(file.type) || file.size > 20 * 1024 * 1024) {
+      notify("Formats acceptés : PDF, JPG, PNG ou TIFF (20 Mo maximum).");
+      return;
+    }
+    const record = data.nominativeRecords.find((item) => item.id === recordId);
+    if (!record) {
+      notify("Ce dossier nominatif n’est plus disponible.");
+      return;
+    }
+    const attachment: ArchivedAttachment = {
+      id: crypto.randomUUID(),
+      parentId: recordId,
+      reference: `NOM-DOC-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      title: title.trim() || file.name,
+      fileName: file.name,
+      mimeType: file.type,
+      size: file.size,
+      archivedAt: new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeStyle: "short" }).format(new Date()),
+      archivedBy: selectedProfile.name,
+    };
+    try {
+      await saveLocalAttachment(`${orgId}:nominative:${attachment.id}`, file);
+      const trace = makeTrace("a archivé un document nominatif", `${attachment.reference} · ${record.reference}`);
+      setData((current) => ({
+        ...current,
+        nominativeAttachments: [attachment, ...current.nominativeAttachments],
+        nominativeTrace: [trace, ...current.nominativeTrace],
+      }));
+      notify("Document nominatif archivé dans l’espace distinct.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Impossible d’archiver ce fichier localement.");
+    }
+  }
+
+  async function openArchivedAttachment(scope: "directory" | "nominative", attachment: ArchivedAttachment) {
+    try {
+      const file = await readLocalAttachment(`${orgId}:${scope}:${attachment.id}`);
+      if (!file) {
+        notify("Le fichier local est introuvable. Il a peut-être été effacé du stockage du navigateur.");
+        return null;
+      }
+      const event = makeTrace("a consulté un document", attachment.reference);
+      setData((current) => ({
+        ...current,
+        [scope === "directory" ? "directoryTrace" : "nominativeTrace"]: [
+          event,
+          ...(scope === "directory" ? current.directoryTrace : current.nominativeTrace),
+        ],
+      }));
+      return file;
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Impossible de lire ce fichier.");
+      return null;
+    }
   }
 
   function onCreate(values: FormValues) {
@@ -389,6 +684,24 @@ export default function ArchiviaApp() {
     closeModal();
   }
 
+  function moveDocumentToFolder(documentId: string, folder: FolderRecord) {
+    const document = data.documents.find((item) => item.id === documentId);
+    if (!document) {
+      notify("Le document à déplacer n’est plus disponible.");
+      return;
+    }
+    if (document.folderId === folder.id) {
+      notify("Ce document se trouve déjà dans ce dossier.");
+      return;
+    }
+    setData((current) => ({
+      ...current,
+      documents: current.documents.map((item) => item.id === documentId ? { ...item, folderId: folder.id } : item),
+    }));
+    addActivity("a classé", `${document.title} dans ${folder.title}`);
+    notify(`Document déplacé dans « ${folder.title} ».`);
+  }
+
   function exportCsv() {
     const rows = view === "folders" ? filteredFolders : filteredDocuments;
     const headers = view === "folders"
@@ -461,26 +774,44 @@ export default function ArchiviaApp() {
     );
   }
 
-  const pageTitle = navigation.find((item) => item.key === view)?.label ?? "Tableau de bord";
-  const pageDescription: Record<ViewKey, string> = {
-    dashboard: "Vue d'ensemble de votre patrimoine documentaire.",
-    folders: "Structurez et suivez les dossiers de votre organisation.",
-    documents: "Retrouvez, consultez et gérez les documents autorisés.",
-    scan: "Préparez vos lots de numérisation et indexez les pièces.",
-    physical: "Localisez vos fonds et maîtrisez leur occupation.",
-    loans: "Suivez le cycle de vie des demandes et des archives prêtées.",
-    workflows: "Examinez les documents soumis à votre validation.",
-    search: "Croisez vos critères pour retrouver la bonne pièce.",
-    users: "Gérez les profils de démonstration et leurs responsabilités.",
-    organizations: "Une plateforme, plusieurs espaces sectoriels isolés en démonstration.",
-    retention: "Pilotez les durées de conservation et les échéances.",
-    audit: "Consultez les opérations enregistrées dans cet espace local.",
-    reports: "Explorez les indicateurs calculés à partir des données présentes.",
-    settings: "Configuration de l’espace de démonstration ARCHIVIA.",
+  const activeNavigation = organizationNavigation(language);
+  const pageTitle = activeNavigation.find((item) => item.key === view)?.label ?? localizedViews[language].dashboard;
+  const pageDescriptions: Record<Language, Record<ViewKey, string>> = {
+    fr: {
+      dashboard: "Vue d'ensemble de votre patrimoine documentaire.", folders: "Parcourez les dossiers et ouvrez leurs fichiers.",
+      documents: "Retrouvez, consultez et gérez les documents autorisés.", scan: "Préparez vos lots de numérisation et indexez les pièces.",
+      physical: "Localisez vos fonds et maîtrisez leur occupation.", loans: "Suivez le cycle de vie des demandes et des archives prêtées.",
+      workflows: "Examinez les documents soumis à votre validation.", search: "Croisez vos critères pour retrouver la bonne pièce.",
+      users: "Gérez les profils de démonstration et leurs responsabilités.", organizations: "Consultez les organisations et gérez les filiales de l’organisation active.",
+      retention: "Pilotez les durées de conservation et les échéances.", audit: "Consultez les opérations enregistrées dans cet espace local.",
+      reports: "Explorez les indicateurs calculés à partir des données présentes.", settings: "Configuration et personnalisation de l’espace client.",
+      nominative: "Classez et consultez les dossiers individuels dans un espace distinct avec journal de traçabilité.",
+    },
+    en: {
+      dashboard: "Overview of your records and current activity.", folders: "Browse folders and open their files.",
+      documents: "Find, review and manage authorized documents.", scan: "Prepare scanning batches and index records.",
+      physical: "Locate physical records and monitor storage.", loans: "Track requests and records on loan.",
+      workflows: "Review documents awaiting approval.", search: "Search records using multiple criteria.",
+      users: "Manage demonstration profiles and responsibilities.", organizations: "One platform with separate demonstration spaces.",
+      retention: "Manage retention periods and deadlines.", audit: "Review activity recorded in this local space.",
+      reports: "Explore indicators based on the available data.", settings: "Configure and customize the client workspace.",
+      nominative: "A separate space for confidential personal records.",
+    },
+    ar: {
+      dashboard: "نظرة عامة على الأرشيف والأنشطة الحالية.", folders: "تصفح المجلدات وافتح ملفاتها.",
+      documents: "ابحث عن الوثائق المصرح بها وراجعها وأدرها.", scan: "أعد دفعات المسح الضوئي وفهرس السجلات.",
+      physical: "حدد مواقع الأرشيف الورقي وتابع التخزين.", loans: "تابع الطلبات والوثائق المعارة.",
+      workflows: "راجع الوثائق التي تنتظر المصادقة.", search: "ابحث في السجلات باستخدام معايير متعددة.",
+      users: "أدر ملفات العرض والمسؤوليات.", organizations: "منصة واحدة مع مساحات عرض منفصلة.",
+      retention: "أدر مدد الحفظ والمواعيد النهائية.", audit: "راجع الأنشطة المسجلة في هذه المساحة المحلية.",
+      reports: "استعرض المؤشرات المستندة إلى البيانات المتاحة.", settings: "إعداد وتخصيص مساحة العميل.",
+      nominative: "مساحة منفصلة للسجلات الشخصية السرية.",
+    },
   };
+  const pageDescription = pageDescriptions[language][view];
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-theme={theme} data-text-scale={textScale} data-icon-scale={iconScale} dir={language === "ar" ? "rtl" : "ltr"}>
       {mobileMenu && <button className="mobile-overlay" onClick={() => setMobileMenu(false)} aria-label="Fermer le menu" />}
       <aside className={`sidebar ${collapsed ? "collapsed" : ""} ${mobileMenu ? "mobile-open" : ""}`}>
         <div className="sidebar-brand">
@@ -497,10 +828,10 @@ export default function ArchiviaApp() {
         )}
         {collapsed && <button className="organization-switcher compact" onClick={() => switchView("organizations")} title={currentOrg.name} type="button"><span className="org-avatar">{currentOrg.initials}</span></button>}
         <nav className="sidebar-nav" aria-label="Navigation principale">
-          {Array.from(new Set(navigation.map((item) => item.group))).map((group) => (
+          {Array.from(new Set(activeNavigation.map((item) => item.group))).map((group) => (
             <div className="nav-group" key={group}>
               {!collapsed && <div className="nav-group-label">{group}</div>}
-              {navigation.filter((item) => item.group === group).map(({ label, key, icon: Icon }) => (
+              {activeNavigation.filter((item) => item.group === group).map(({ label, key, icon: Icon }) => (
                 <button key={key} onClick={() => switchView(key)} className={`nav-item ${view === key ? "active" : ""}`} title={collapsed ? label : undefined} type="button">
                   <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
                   {key === "workflows" && pendingDocuments.length > 0 && !collapsed && <span className="nav-count">{pendingDocuments.length}</span>}
@@ -508,6 +839,13 @@ export default function ArchiviaApp() {
               ))}
             </div>
           ))}
+          {customMenus.length > 0 && <div className="nav-group">
+            {!collapsed && <div className="nav-group-label">Mes menus</div>}
+            {customMenus.map((item) => {
+              const Icon = navigation.find((entry) => entry.key === item.view)?.icon ?? FileText;
+              return <button key={item.id} onClick={() => switchView(item.view)} className={`nav-item ${view === item.view ? "active" : ""}`} title={collapsed ? item.label : undefined} type="button"><Icon size={18} strokeWidth={1.8} /><span>{item.label}</span></button>;
+            })}
+          </div>}
         </nav>
         {!collapsed && <div className="sidebar-storage"><div className="storage-heading"><HardDrive size={15} /><span>Stockage de démonstration</span></div><div className="storage-meter"><span style={{ width: "43%" }} /></div><small>4,3 Go <span>sur 10 Go</span></small><div className="storage-footnote">Capacité illustrative · mode local</div></div>}
         <button className="collapse-button" onClick={() => setCollapsed(!collapsed)} type="button" aria-label={collapsed ? "Développer le menu" : "Réduire le menu"}>
@@ -532,8 +870,8 @@ export default function ArchiviaApp() {
           </div>
         </header>
         <main className="page-content">
-          <div className="mode-banner"><span className="mode-dot" /><span><strong>MODE DÉMONSTRATION LOCAL</strong><i> Données fictives conservées dans ce navigateur · sans serveur ni base de données</i></span><button onClick={resetDemo} type="button">Réinitialiser les données</button></div>
-          <SectionHeading title={pageTitle} description={pageDescription[view]}>
+          <div className="mode-banner"><span className="mode-dot" /><span><strong>MODE DÉMONSTRATION LOCAL</strong><i> Données conservées dans ce navigateur · aucun serveur d’archivage connecté</i></span><button onClick={resetDemo} type="button">Réinitialiser les données</button></div>
+          <SectionHeading title={pageTitle} description={pageDescription}>
             {view === "folders" && <button className="button-secondary" onClick={exportCsv} type="button"><Download size={16} />Exporter</button>}
             {view === "documents" && <button className="button-secondary" onClick={exportCsv} type="button"><Download size={16} />Exporter</button>}
             {view === "folders" && <button className="button-primary" onClick={() => openModal("folder")} type="button"><Plus size={17} />Nouveau dossier</button>}
@@ -544,9 +882,12 @@ export default function ArchiviaApp() {
           {view === "dashboard" && <Dashboard
             data={data} folders={data.folders} archived={archivedDocuments.length}
             pending={pendingDocuments} openLoans={openLoans.length}
-            onNavigate={switchView} onDocument={openModal}
+            organization={currentOrg} fileTheme={fileTheme} order={dashboardOrder}
+            customModules={customModules} language={language}
+            onOrderChange={setDashboardOrder} onNavigate={switchView} onDocument={openModal} onFolder={openFolderDetails}
+            onMoveDocument={moveDocumentToFolder}
           />}
-          {view === "folders" && <FoldersPage folders={filteredFolders} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} onDetails={(folder) => { setSelectedDocument(null); form.reset({ ...emptyFormValues, title: folder.title, category: folder.category, department: folder.department, folderId: folder.id }); setModal("details"); }} />}
+          {view === "folders" && <FoldersPage folders={filteredFolders} documents={data.documents} theme={fileTheme} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} onDetails={openFolderDetails} onDocument={(document) => openModal("details", document)} onMoveDocument={moveDocumentToFolder} />}
           {view === "documents" && <DocumentsPage documents={filteredDocuments} folders={data.folders} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} onDetails={(document) => { setSelectedDocument(document); setModal("details"); }} />}
           {view === "search" && <SearchPage query={query} setQuery={setQuery} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} documents={filteredDocuments} folders={filteredFolders} onOpenDocument={(document) => openModal("details", document)} onOpenFolder={(folder) => { setSelectedDocument(null); form.reset({ ...emptyFormValues, title: folder.title, category: folder.category, department: folder.department, folderId: folder.id }); setModal("details"); }} />}
           {view === "physical" && <PhysicalPage loans={data.loans} onNavigate={switchView} />}
@@ -554,11 +895,32 @@ export default function ArchiviaApp() {
           {view === "workflows" && <WorkflowPage pending={pendingDocuments} archived={archivedDocuments} corrections={data.documents.filter((document) => document.status === "Correction demandée")} folders={data.folders} onDecide={decideDocument} onOpen={(document) => openModal("details", document)} />}
           {view === "scan" && <ScanningPage onImport={() => openModal("document")} />}
           {view === "users" && <UsersPage onProfile={(profile) => { setSelectedProfile(profile); window.localStorage.setItem("archivia-demo-profile", profile.key); notify(`Profil de démonstration : ${profile.role}.`); }} />}
-          {view === "organizations" && <OrganizationsPage activeId={orgId} onSwitch={changeOrganization} />}
+          {view === "organizations" && <OrganizationsPage
+            activeOrg={currentOrg} activeId={orgId} data={data}
+            onSwitch={changeOrganization} onCreate={createDirectorySubsidiary}
+            onArchive={archiveDirectoryAttachment}
+            onOpen={(attachment) => openArchivedAttachment("directory", attachment)}
+          />}
           {view === "retention" && <RetentionPage />}
           {view === "audit" && <AuditPage activities={data.activities} />}
           {view === "reports" && <ReportsPage data={data} />}
-          {view === "settings" && <SettingsPage org={currentOrg} />}
+          {view === "settings" && <SettingsPage
+            org={currentOrg} fileTheme={fileTheme} onFileThemeChange={setFileTheme}
+            theme={theme} onThemeChange={setTheme} textScale={textScale} onTextScaleChange={setTextScale}
+            iconScale={iconScale} onIconScaleChange={setIconScale} language={language} onLanguageChange={setLanguage}
+            customMenus={customMenus} onCustomMenusChange={setCustomMenus}
+            customModules={customModules} onCustomModulesChange={setCustomModules}
+            modules={activeNavigation}
+            onResetDashboardOrder={() => setDashboardOrder(defaultDashboardOrder)}
+            onSync={() => notify("Aucun espace cloud Archivia n’est connecté à cette démonstration locale.")}
+            onCheckUpdates={() => notify("Vérification indisponible : aucun service de mise à jour Archivia n’est configuré.")}
+          />}
+          {view === "nominative" && <NominativeSpacePage
+            allowed={["organization_admin", "archive_manager", "superadmin"].includes(selectedProfile.key)}
+            records={data.nominativeRecords} attachments={data.nominativeAttachments} trace={data.nominativeTrace}
+            onCreate={createNominativeRecord} onArchive={archiveNominativeAttachment}
+            onOpen={(attachment) => openArchivedAttachment("nominative", attachment)}
+          />}
         </main>
         <footer className="app-footer"><span>ARCHIVIA <i>·</i> {currentOrg.name}</span><span><span className="footer-status-dot" /> Environnement local de démonstration</span></footer>
       </div>
@@ -596,10 +958,16 @@ export default function ArchiviaApp() {
   );
 }
 
-function Dashboard({ data, folders, archived, pending, openLoans, onNavigate, onDocument }: {
+function Dashboard({ data, folders, archived, pending, openLoans, organization, fileTheme, order, customModules, language, onOrderChange, onNavigate, onDocument, onFolder, onMoveDocument }: {
   data: DemoState; folders: FolderRecord[]; archived: number; pending: DocumentRecord[]; openLoans: number;
+  organization: (typeof organizations)[number]; fileTheme: FileTheme; order: DashboardWidgetKey[];
+  customModules: CustomModule[]; language: Language;
+  onOrderChange: (order: DashboardWidgetKey[]) => void;
   onNavigate: (view: ViewKey) => void; onDocument: (kind: ModalKind, document?: DocumentRecord) => void;
+  onFolder: (folder: FolderRecord) => void;
+  onMoveDocument: (documentId: string, folder: FolderRecord) => void;
 }) {
+  const [draggedWidget, setDraggedWidget] = useState<DashboardWidgetKey | null>(null);
   const monthlyData = Array.from({ length: 12 }, (_, index) => {
     const monthIndex = 11 - index;
     const date = new Date(2026, monthIndex, 1);
@@ -619,6 +987,36 @@ function Dashboard({ data, folders, archived, pending, openLoans, onNavigate, on
     { title: "Demandes de prêt à examiner", count: data.loans.filter((loan) => loan.status === "En attente").length, icon: ArrowLeftRight, view: "loans" as ViewKey, tone: "amber" },
     { title: "Dossiers ouverts", count: folders.filter((folder) => folder.status === "Ouvert").length, icon: FolderOpen, view: "folders" as ViewKey, tone: "green" },
   ];
+  function widgetProps(key: DashboardWidgetKey) {
+    return {
+      style: { order: order.indexOf(key) },
+      onDragOver: (event: React.DragEvent<HTMLElement>) => {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+      },
+      onDrop: (event: React.DragEvent<HTMLElement>) => {
+        event.preventDefault();
+        const source = event.dataTransfer.getData("text/plain");
+        const sourceKey = dashboardWidgetKeys.find((item) => item === source) ?? draggedWidget;
+        if (!sourceKey || sourceKey === key) return;
+        const nextOrder = order.filter((item) => item !== sourceKey);
+        nextOrder.splice(nextOrder.indexOf(key), 0, sourceKey);
+        onOrderChange(nextOrder);
+        setDraggedWidget(null);
+      },
+    };
+  }
+  function widgetHandleProps(key: DashboardWidgetKey) {
+    return {
+      draggable: true,
+      onDragStart: (event: React.DragEvent<HTMLElement>) => {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", key);
+        setDraggedWidget(key);
+      },
+      onDragEnd: () => setDraggedWidget(null),
+    };
+  }
   return <>
     <div className="welcome-strip"><div><div className="eyebrow">EXERCICE 2026 <span>·</span> VUE ORGANISATIONNELLE</div><h2>Bonjour, votre patrimoine est sous contrôle.</h2><p>Voici les mouvements et éléments à suivre dans votre espace.</p></div><div className="welcome-mark"><Archive size={28} /><span>ESPACE ACTIF</span></div></div>
     <div className="stats-grid">
@@ -627,38 +1025,258 @@ function Dashboard({ data, folders, archived, pending, openLoans, onNavigate, on
       <StatCard title="À traiter" value={String(pending.length + data.loans.filter((loan) => loan.status === "En attente").length).padStart(2, "0")} note={`${pending.length} documents · ${data.loans.filter((loan) => loan.status === "En attente").length} prêts`} icon={FileClock} tone="icon-amber" action={() => onNavigate("workflows")} />
       <StatCard title="Dossiers physiques" value={formatNumber(archiveLocations.reduce((sum, location) => sum + location.contents, 0))} note="8 emplacements fictifs suivis" icon={Boxes} tone="icon-green" action={() => onNavigate("physical")} />
     </div>
+    <InstitutionModulesPanel organization={organization} data={data} pendingCount={pending.length} onNavigate={onNavigate} />
+    {customModules.length > 0 && <CustomModulesPanel modules={customModules} onNavigate={onNavigate} language={language} />}
+    <FileExplorerPanel folders={folders} documents={data.documents} theme={fileTheme} onFolder={onFolder} onDocument={(document) => onDocument("details", document)} onMoveDocument={onMoveDocument} />
+    <div className="dashboard-reorder-hint"><GripVertical size={14} />Glissez les panneaux pour personnaliser votre tableau de bord.</div>
     <div className="dashboard-grid">
-      <section className="panel trend-panel">
-        <div className="panel-heading"><div><h3>Activité documentaire</h3><p>Documents archivés · 12 derniers mois</p></div><span className="select-compact">Déc. 2025 – nov. 2026</span></div>
+      <section {...widgetProps("trend")} className="panel trend-panel">
+        <div className="panel-heading"><div><h3>Activité documentaire</h3><p>Documents archivés · 12 derniers mois</p></div><span className="select-compact">Déc. 2025 – nov. 2026</span><button {...widgetHandleProps("trend")} className="dashboard-widget-handle" aria-label="Déplacer le panneau Activité documentaire" type="button"><GripVertical size={15} /></button></div>
         <div className="chart-area"><ResponsiveContainer width="100%" height="100%"><BarChart data={monthlyData} margin={{ top: 10, right: 6, left: -20, bottom: 0 }}><CartesianGrid vertical={false} stroke="#edf0f4" /><XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: "#8290a1" }} /><Tooltip cursor={{ fill: "#f3f6f9" }} contentStyle={{ border: "1px solid #e8edf2", borderRadius: 9, fontSize: 12 }} formatter={(value) => [`${value} documents`, "Archivés"]} /><Bar dataKey="count" fill="#183b5b" radius={[4, 4, 0, 0]} maxBarSize={27} /></BarChart></ResponsiveContainer></div>
         <div className="chart-caption"><span><i className="legend-dot navy" />Documents archivés dans le jeu local</span><span>{formatNumber(archived)} <small>documents</small></span></div>
       </section>
-      <section className="panel category-panel">
-        <div className="panel-heading"><div><h3>Répartition par catégorie</h3><p>Documents indexés dans cet espace</p></div><button className="more-button" onClick={() => onNavigate("reports")} aria-label="Voir les rapports" type="button"><MoreHorizontal size={19} /></button></div>
+      <section {...widgetProps("category")} className="panel category-panel">
+        <div className="panel-heading"><div><h3>Répartition par catégorie</h3><p>Documents indexés dans cet espace</p></div><button {...widgetHandleProps("category")} className="dashboard-widget-handle" aria-label="Déplacer le panneau Répartition par catégorie" type="button"><GripVertical size={15} /></button><button className="more-button" onClick={() => onNavigate("reports")} aria-label="Voir les rapports" type="button"><MoreHorizontal size={19} /></button></div>
         <div className="category-chart">
           <div className="donut-wrap"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={categoryData} dataKey="total" nameKey="name" innerRadius={45} outerRadius={62} paddingAngle={3} stroke="none">{categoryData.map((item, index) => <Cell key={item.name} fill={chartColors[index % chartColors.length]} />)}</Pie><Tooltip contentStyle={{ border: "1px solid #e8edf2", borderRadius: 9, fontSize: 12 }} /></PieChart></ResponsiveContainer><div className="donut-center"><strong>{formatNumber(data.documents.length)}</strong><small>documents</small></div></div>
           <div className="category-legend">{categoryData.slice(0, 5).map((category, index) => <div key={category.name}><span><i style={{ backgroundColor: chartColors[index] }} />{category.name}</span><strong>{category.total}</strong></div>)}</div>
         </div>
       </section>
-      <section className="panel tasks-panel">
-        <div className="panel-heading"><div><h3>Mes tâches</h3><p>Suivi des actions à réaliser</p></div><button className="text-button" onClick={() => onNavigate("workflows")} type="button">Tout voir <ChevronRight size={14} /></button></div>
+      <section {...widgetProps("tasks")} className="panel tasks-panel">
+        <div className="panel-heading"><div><h3>Mes tâches</h3><p>Suivi des actions à réaliser</p></div><button {...widgetHandleProps("tasks")} className="dashboard-widget-handle" aria-label="Déplacer le panneau Mes tâches" type="button"><GripVertical size={15} /></button><button className="text-button" onClick={() => onNavigate("workflows")} type="button">Tout voir <ChevronRight size={14} /></button></div>
         <div className="task-list">{tasks.map(({ title, count, icon: Icon, view, tone }) => <button className="task-row" key={title} onClick={() => onNavigate(view)} type="button"><span className={`task-icon ${tone}`}><Icon size={17} /></span><span className="task-title">{title}</span><strong>{String(count).padStart(2, "0")}</strong><ChevronRight size={15} /></button>)}</div>
         <button className="task-footer" onClick={() => onNavigate("loans")} type="button"><Clock3 size={15} /><span>{openLoans} prêts actuellement en circulation</span><ChevronRight size={15} /></button>
       </section>
-      <section className="panel department-panel">
-        <div className="panel-heading"><div><h3>Dossiers par direction</h3><p>Volume de dossiers actifs</p></div><button className="more-button" onClick={() => onNavigate("reports")} aria-label="Voir les rapports" type="button"><MoreHorizontal size={19} /></button></div>
+      <section {...widgetProps("department")} className="panel department-panel">
+        <div className="panel-heading"><div><h3>Dossiers par direction</h3><p>Volume de dossiers actifs</p></div><button {...widgetHandleProps("department")} className="dashboard-widget-handle" aria-label="Déplacer le panneau Dossiers par direction" type="button"><GripVertical size={15} /></button><button className="more-button" onClick={() => onNavigate("reports")} aria-label="Voir les rapports" type="button"><MoreHorizontal size={19} /></button></div>
         <div className="department-bars">{departmentData.map((department) => <div className="department-bar-row" key={department.name}><span title={department.name}>{department.name}</span><div className="mini-bar"><i style={{ width: `${Math.min(100, department.count * 14)}%` }} /></div><strong>{department.count}</strong></div>)}</div>
       </section>
-      <section className="panel recent-panel">
-        <div className="panel-heading"><div><h3>Documents récemment ajoutés</h3><p>Dernières entrées dans le fonds documentaire</p></div><button className="text-button" onClick={() => onNavigate("documents")} type="button">Bibliothèque <ChevronRight size={14} /></button></div>
+      <section {...widgetProps("recent")} className="panel recent-panel">
+        <div className="panel-heading"><div><h3>Documents récemment ajoutés</h3><p>Dernières entrées dans le fonds documentaire</p></div><button {...widgetHandleProps("recent")} className="dashboard-widget-handle" aria-label="Déplacer le panneau Documents récents" type="button"><GripVertical size={15} /></button><button className="text-button" onClick={() => onNavigate("documents")} type="button">Bibliothèque <ChevronRight size={14} /></button></div>
         <div className="recent-list">{data.documents.slice(0, 4).map((document) => <button className="recent-row" onClick={() => onDocument("details", document)} key={document.id} type="button"><span className={`file-icon ${document.fileName.endsWith(".xlsx") ? "excel" : "pdf"}`}><FileText size={17} /></span><span className="recent-title"><strong>{document.title}</strong><small>{document.reference} · {document.category}</small></span><span className={`status-pill ${document.status === "Archivé" ? "status-green" : "status-amber"}`}>{document.status}</span><span className="recent-date">{document.date}</span></button>)}</div>
       </section>
-      <section className="panel activity-panel">
-        <div className="panel-heading"><div><h3>Activité récente</h3><p>Les dernières opérations documentaires</p></div><button className="text-button" onClick={() => onNavigate("audit")} type="button">Journal complet <ChevronRight size={14} /></button></div>
+      <section {...widgetProps("activity")} className="panel activity-panel">
+        <div className="panel-heading"><div><h3>Activité récente</h3><p>Les dernières opérations documentaires</p></div><button {...widgetHandleProps("activity")} className="dashboard-widget-handle" aria-label="Déplacer le panneau Activité récente" type="button"><GripVertical size={15} /></button><button className="text-button" onClick={() => onNavigate("audit")} type="button">Journal complet <ChevronRight size={14} /></button></div>
         <div className="activity-list">{data.activities.slice(0, 4).map((item, index) => <div className="activity-row" key={`${item.subject}-${index}`}><span className={`activity-avatar avatar-${index % 4}`}>{initials(item.actor)}</span><p><strong>{item.actor}</strong> {item.action}<br /><b>{item.subject}</b></p><time>{item.time}</time></div>)}</div>
       </section>
     </div>
   </>;
+}
+
+function CustomModulesPanel({ modules, onNavigate, language }: {
+  modules: CustomModule[]; onNavigate: (view: ViewKey) => void; language: Language;
+}) {
+  return <section className="custom-modules-panel panel">
+    <div className="panel-heading"><div><h3>{localizedText(language, "Modules personnalisés", "Custom modules", "الوحدات المخصصة")}</h3><p>{localizedText(language, "Raccourcis configurés pour cette organisation.", "Shortcuts configured for this organization.", "اختصارات مهيأة لهذه المؤسسة.")}</p></div><Settings2 size={16} /></div>
+    <div className="sector-module-grid">{modules.map((module) => <button className="sector-module" key={module.id} onClick={() => onNavigate(module.view)} type="button"><strong>{module.label}</strong><span>{module.description}</span><ChevronRight size={14} /></button>)}</div>
+  </section>;
+}
+
+function FileExplorerPanel({ folders, documents, theme, onFolder, onDocument, onMoveDocument }: {
+  folders: FolderRecord[]; documents: DocumentRecord[]; theme: FileTheme;
+  onFolder: (folder: FolderRecord) => void; onDocument: (document: DocumentRecord) => void;
+  onMoveDocument: (documentId: string, folder: FolderRecord) => void;
+}) {
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  return <section className="file-explorer panel" data-file-theme={theme}>
+    <div className="file-explorer-toolbar">
+      <div className="file-window-controls" aria-hidden="true"><i /><i /><i /></div>
+      <div className="file-breadcrumb"><HardDrive size={14} /> Archives <ChevronRight size={13} /> {folders[0]?.department ?? "Espace documentaire"}</div>
+      <span className="file-view-label">{theme === "mac" ? "Finder" : theme === "windows" ? "Explorateur de fichiers" : "Fichiers"}</span>
+    </div>
+    <div className="file-explorer-heading"><div><h3>Vos dossiers et fichiers</h3><p>Présentation inspirée des explorateurs de bureau · sélectionnez un élément pour l’ouvrir.</p></div><span className="file-item-count">{Math.min(6, folders.length) + Math.min(6, documents.length)} éléments affichés</span></div>
+    <div className="file-explorer-grid">
+      {folders.slice(0, 6).map((folder) => <button
+        className={`desktop-item folder-item ${dropTarget === folder.id ? "drop-target" : ""}`}
+        key={folder.id}
+        onClick={() => onFolder(folder)}
+        onDragOver={(event) => { if (event.dataTransfer.types.includes("text/plain")) event.preventDefault(); }}
+        onDragEnter={() => setDropTarget(folder.id)}
+        onDragLeave={() => setDropTarget(null)}
+        onDrop={(event) => {
+          event.preventDefault();
+          const documentId = event.dataTransfer.getData("text/plain");
+          if (documentId) onMoveDocument(documentId, folder);
+          setDropTarget(null);
+        }}
+        type="button"
+      ><FolderOpen size={31} /><strong>{folder.title}</strong><small>{folder.reference}</small></button>)}
+      {documents.slice(0, 6).map((document) => <button
+        className="desktop-item document-item"
+        key={document.id}
+        draggable
+        onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", document.id); }}
+        onClick={() => onDocument(document)}
+        type="button"
+      ><File size={29} /><strong>{document.title}</strong><small>{document.reference} · {document.version}</small></button>)}
+      {!folders.length && !documents.length && <div className="empty-documents">Aucun élément dans cet espace.</div>}
+    </div>
+  </section>;
+}
+
+function InstitutionModulesPanel({ organization, data, pendingCount, onNavigate }: {
+  organization: (typeof organizations)[number]; data: DemoState; pendingCount: number;
+  onNavigate: (view: ViewKey) => void;
+}) {
+  const [selectedParcel, setSelectedParcel] = useState("P-014");
+  const modules = organization.specialization === "municipal"
+    ? [
+      { title: "État civil", description: "Naissances, mariages, décès, rectifications et copies d’actes.", view: "documents" as ViewKey },
+      { title: "Foncier & patrimoine", description: "Parcelles, cadastre, plans, permis et historique des dossiers.", view: "folders" as ViewKey },
+      { title: "Conseil & délibérations", description: "Procès-verbaux, arrêtés municipaux et décisions.", view: "documents" as ViewKey },
+      { title: "Courriers citoyens", description: "Demandes suivies, courriers entrants et sortants.", view: "workflows" as ViewKey },
+      { title: "Finances & marchés", description: "Budgets, marchés publics, contrats et pièces justificatives.", view: "reports" as ViewKey },
+      { title: "Ressources humaines", description: "Archives communales avec espace nominatif distinct.", view: "nominative" as ViewKey },
+    ]
+    : organization.specialization === "health"
+      ? [
+        { title: "Archives sanitaires", description: "Rapports, politiques de santé et documents administratifs.", view: "documents" as ViewKey },
+        { title: "Circuits administratifs", description: `${pendingCount} document(s) en attente de validation.`, view: "workflows" as ViewKey },
+        { title: "Personnel médical", description: "Dossiers individuels à conserver dans l’espace nominatif séparé.", view: "nominative" as ViewKey },
+        { title: "Centres & conventions", description: "Documents de fonctionnement et partenariats.", view: "folders" as ViewKey },
+      ]
+      : organization.specialization === "education"
+        ? [
+          { title: "Archives scolaires", description: "Établissements, examens, diplômes et registres.", view: "documents" as ViewKey },
+          { title: "Établissements", description: "Répertoire et dossiers administratifs des structures.", view: "organizations" as ViewKey },
+          { title: "Circuits de validation", description: `${pendingCount} document(s) en attente de validation.`, view: "workflows" as ViewKey },
+        ]
+        : [
+          { title: "Archives budgétaires", description: "Budgets, fiscalité, comptabilité et finances.", view: "documents" as ViewKey },
+          { title: "Marchés & contrats", description: "Dossiers de commande publique et conventions.", view: "folders" as ViewKey },
+          { title: "Conservation", description: "Échéances et règles de conservation documentaire.", view: "retention" as ViewKey },
+        ];
+
+  return <section className={`institution-panel panel institution-${organization.specialization}`}>
+    <div className="institution-heading"><div><span className="eyebrow">MODULES MÉTIERS · {organization.sector.toUpperCase()}</span><h3>Un socle commun, adapté à votre institution</h3><p>Référentiels et circuits de travail proposés pour cet espace de démonstration.</p></div><span className="institution-mark"><Building2 size={19} /></span></div>
+    {organization.specialization === "health" && <>
+      <div className="institution-metrics">
+        <div><strong>{formatNumber(data.documents.length)}</strong><span>Archives documentaires</span></div>
+        <div><strong>{pendingCount}</strong><span>En attente de validation</span></div>
+        <div><strong>{formatNumber(data.folders.length)}</strong><span>Dossiers de l’espace santé</span></div>
+      </div>
+      <div className="institution-subheading"><div><h4>Répertoire des établissements sanitaires</h4><p>Structures et coordonnées de démonstration en République centrafricaine</p></div><button className="text-button" onClick={() => onNavigate("organizations")} type="button">Répertoire <ChevronRight size={14} /></button></div>
+      <div className="registry-list">
+        {[
+          ["Centre hospitalier universitaire de Bangui", "Hôpital · Bangui, RCA", "Fiche, autorisations, rapports et inspections"],
+          ["Centre de santé de Bimbo", "Centre de santé · Bimbo, RCA", "Documents de fonctionnement et correspondances"],
+          ["Direction régionale sanitaire de l’Ombella-M’Poko", "Direction régionale · Bimbo, RCA", "Rapports sanitaires et conventions"],
+        ].map(([name, location, detail]) => <div className="registry-row" key={name}><span className="registry-icon"><Building2 size={16} /></span><span><strong>{name}</strong><small>{location} · {detail}</small></span><ChevronRight size={15} /></div>)}
+      </div>
+    </>}
+    {organization.specialization === "municipal" && <>
+      <div className="institution-metrics">
+        <div><strong>{formatNumber(data.folders.length + data.documents.length)}</strong><span>Total dossiers & archives</span></div>
+        <div><strong>{data.folders.filter((folder) => folder.category === "Patrimoine").length}</strong><span>Dossiers fonciers indexés</span></div>
+        <div><strong>{pendingCount}</strong><span>Demandes / validations en attente</span></div>
+      </div>
+      <div className="institution-subheading"><div><h4>Répertoire communal</h4><p>Structures et adresses de démonstration · fiches numériques séparées</p></div><button className="text-button" onClick={() => onNavigate("organizations")} type="button">Organisations <ChevronRight size={14} /></button></div>
+      <div className="registry-list">
+        {[
+          ["Mairie du 1er arrondissement", "Avenue de l’Indépendance · Bangui, RCA", "Fiche administrative, actes et correspondances"],
+          ["Mairie du 3e arrondissement", "Quartier Castors · Bangui, RCA", "Foncier, délibérations et autorisations"],
+          ["Mairie de Bimbo", "Centre-ville · Bimbo, RCA", "Services municipaux et demandes citoyennes"],
+        ].map(([name, location, detail]) => <div className="registry-row" key={name}><span className="registry-icon"><Building2 size={16} /></span><span><strong>{name}</strong><small>{location} · {detail}</small></span><ChevronRight size={15} /></div>)}
+      </div>
+      <div className="municipal-overview">
+        <div className="municipal-module-grid">{modules.map((module) => <button className="municipal-module" key={module.title} onClick={() => onNavigate(module.view)} type="button"><strong>{module.title}</strong><span>{module.description}</span><ChevronRight size={14} /></button>)}</div>
+        <section className="parcel-map-card">
+          <div className="institution-subheading"><div><h4>Carte documentaire foncière</h4><p>Maquette de parcelles · {selectedParcel} sélectionnée</p></div><MapPinned size={17} /></div>
+          <div className="parcel-map" role="group" aria-label="Sélectionner une parcelle de démonstration">
+            {["P-014", "P-015", "P-022", "P-031", "P-040", "P-041", "P-054", "P-061", "P-072"].map((parcel, index) => <button key={parcel} className={selectedParcel === parcel ? "selected" : ""} onClick={() => setSelectedParcel(parcel)} type="button" aria-label={`Parcelle ${parcel}`}><span>{index % 3 === 1 ? "Bâti" : "Zone"}</span>{parcel}</button>)}
+          </div>
+          <small className="map-demo-note">Aperçu interactif local uniquement · PostGIS et MapLibre ne sont pas connectés.</small>
+        </section>
+      </div>
+    </>}
+    {!["health", "municipal"].includes(organization.specialization) && <div className="sector-module-grid">{modules.map((module) => <button className="sector-module" key={module.title} onClick={() => onNavigate(module.view)} type="button"><strong>{module.title}</strong><span>{module.description}</span><ChevronRight size={14} /></button>)}</div>}
+    {organization.specialization === "health" && <div className="sector-module-grid">{modules.map((module) => <button className="sector-module" key={module.title} onClick={() => onNavigate(module.view)} type="button"><strong>{module.title}</strong><span>{module.description}</span><ChevronRight size={14} /></button>)}</div>}
+    <div className="institution-safety"><ShieldCheck size={15} /><span>Les dossiers individuels (personnel, santé ou état civil nominatif) doivent rester dans un espace distinct avec des habilitations renforcées. Les profils de cette démo ne constituent pas un contrôle d’accès.</span></div>
+  </section>;
+}
+
+function NominativeSpacePage({ allowed, records, attachments, trace, onCreate, onArchive, onOpen }: {
+  allowed: boolean;
+  records: NominativeRecord[];
+  attachments: ArchivedAttachment[];
+  trace: TraceRecord[];
+  onCreate: (record: Omit<NominativeRecord, "id" | "reference" | "createdAt" | "createdBy">) => void;
+  onArchive: (recordId: string, title: string, file: File) => Promise<void>;
+  onOpen: (attachment: ArchivedAttachment) => Promise<Blob | null>;
+}) {
+  const [openedFile, setOpenedFile] = useState<{ id: string; url: string } | null>(null);
+  const [uploadErrors, setUploadErrors] = useState<Record<string, string>>({});
+  useEffect(() => () => {
+    if (openedFile) URL.revokeObjectURL(openedFile.url);
+  }, [openedFile]);
+
+  if (!allowed) return <div className="nominative-access-denied panel"><LockKeyhole size={25} /><strong>Accès de démonstration non autorisé</strong><span>Ce profil ne peut pas ouvrir l’espace nominatif. En production, cette restriction doit être appliquée et vérifiée côté serveur.</span></div>;
+
+  function createRecord(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    onCreate({
+      personName: String(formData.get("personName") ?? "").trim(),
+      service: String(formData.get("service") ?? "").trim(),
+      recordType: String(formData.get("recordType") ?? "").trim(),
+    });
+    event.currentTarget.reset();
+  }
+
+  async function showAttachment(attachment: ArchivedAttachment) {
+    const file = await onOpen(attachment);
+    if (file) setOpenedFile({ id: attachment.id, url: URL.createObjectURL(file) });
+  }
+
+  return <div className="nominative-workspace">
+    <section className="nominative-space panel">
+      <div className="nominative-space-icon"><LockKeyhole size={22} /></div>
+      <div><span className="eyebrow">ESPACE DISTINCT · CONFIDENTIALITÉ RENFORCÉE</span><h3>Dossiers nominatifs</h3><p>Dossiers individuels séparés des archives administratives de l’organisation active.</p></div>
+      <div className="nominative-policy"><ShieldCheck size={17} /><span><strong>Habilitations et traçabilité</strong> L’accès de démonstration est réservé aux profils d’administration et d’archives. Les créations, consultations et archivages sont journalisés dans cet espace distinct.</span></div>
+      <div className="settings-note"><LockKeyhole size={16} /><span><strong>Ne pas utiliser de données personnelles réelles dans cette démonstration.</strong><br />Les documents et métadonnées restent dans le navigateur (IndexedDB/localStorage) sans chiffrement applicatif ni contrôle serveur. Une mise en production exige authentification, autorisations serveur, chiffrement et politique de conservation.</span></div>
+    </section>
+    <section className="panel nominative-records-panel">
+      <div className="panel-heading"><div><h3>Créer un dossier nominatif</h3><p>Collectez uniquement les informations nécessaires au classement.</p></div><span className="status-pill status-amber"><LockKeyhole size={12} /> Accès restreint en démo</span></div>
+      <form className="nominative-create-form" onSubmit={createRecord}>
+        <label>Nom du dossier / agent<input name="personName" required maxLength={120} placeholder="Nom fictif ou référence interne" /></label>
+        <label>Service responsable<select name="service" required defaultValue=""><option value="" disabled>Sélectionner un service</option>{departments.map((department) => <option key={department}>{department}</option>)}</select></label>
+        <label>Type de dossier<select name="recordType" defaultValue="Dossier administratif"><option>Dossier administratif</option><option>Personnel médical</option><option>État civil nominatif</option><option>Contrat et affectation</option><option>Autre dossier confidentiel</option></select></label>
+        <button className="button-primary" type="submit"><Plus size={15} />Créer le dossier</button>
+      </form>
+      <div className="nominative-record-list">{records.map((record) => {
+        const recordAttachments = attachments.filter((item) => item.parentId === record.id);
+        return <article className="nominative-record-card" key={record.id}>
+          <div className="nominative-record-heading"><span className="nominative-space-icon"><LockKeyhole size={17} /></span><div><h4>{record.personName}</h4><small>{record.reference} · {record.recordType} · {record.service}</small></div><span className="status-pill status-gray">{recordAttachments.length} pièce(s)</span></div>
+          <div className="nominative-record-meta"><span>Créé par {record.createdBy}</span><time>{record.createdAt}</time></div>
+          <form className="subsidiary-file-form" onSubmit={(event) => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const formData = new FormData(form);
+            const file = formData.get("file");
+            if (file && typeof file !== "string" && file.size > 0) {
+              setUploadErrors((current) => ({ ...current, [record.id]: "" }));
+              void onArchive(record.id, String(formData.get("title") ?? ""), file);
+              form.reset();
+            } else {
+              setUploadErrors((current) => ({ ...current, [record.id]: "Sélectionnez un fichier valide avant l’archivage." }));
+            }
+          }}>
+            <label>Intitulé du document<input name="title" maxLength={160} placeholder="Ex. Décision d’affectation" /></label>
+            <label className="subsidiary-upload">Fichier à archiver<input name="file" type="file" required accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,application/pdf,image/jpeg,image/png,image/tiff" /></label>
+            <button className="button-secondary" type="submit"><Upload size={15} />Archiver en espace nominatif</button>
+          </form>
+          {uploadErrors[record.id] && <p className="form-error">{uploadErrors[record.id]}</p>}
+          {recordAttachments.map((attachment) => <div className="archived-attachment-row" key={attachment.id}><FileText size={15} /><span><strong>{attachment.title}</strong><small>{attachment.reference} · {attachment.fileName} · {attachment.archivedAt} · {attachment.archivedBy}</small></span><button className="text-button" onClick={() => void showAttachment(attachment)} type="button">Consulter</button></div>)}
+          {openedFile && recordAttachments.some((item) => item.id === openedFile.id) && <div className="attachment-preview"><a href={openedFile.url} target="_blank" rel="noreferrer">Ouvrir le fichier dans un nouvel onglet</a><iframe src={openedFile.url} title="Aperçu du document nominatif" /></div>}
+        </article>;
+      })}</div>
+      {!records.length && <div className="empty-documents">Aucun dossier nominatif n’est enregistré dans cette organisation.</div>}
+    </section>
+    <section className="panel nominative-trace-panel">
+      <div className="panel-heading"><div><h3><History size={15} /> Journal de traçabilité nominatif</h3><p>Journal séparé du journal général de l’administration.</p></div></div>
+      {trace.length ? trace.slice(0, 30).map((event) => <div className="trace-row" key={event.id}><span>{event.actor}</span><strong>{event.action}</strong><span>{event.subject}</span><time>{event.time}</time></div>) : <div className="empty-documents">Les créations, archivages et consultations seront consignés ici.</div>}
+    </section>
+  </div>;
 }
 
 function FilterBar({ query, department, setDepartment, status, setStatus }: {
@@ -667,20 +1285,55 @@ function FilterBar({ query, department, setDepartment, status, setStatus }: {
   return <div className="filter-bar"><div className="filter-search"><Search size={15} /><span>{query ? `Filtre actif : « ${query} »` : "Rechercher dans les résultats"}</span></div><label><SlidersHorizontal size={14} /><select value={department} onChange={(event) => setDepartment(event.target.value)}><option>Tous les services</option>{departments.map((departmentName) => <option key={departmentName}>{departmentName}</option>)}</select></label><label><span>Statut</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option>Tous les statuts</option><option>Ouvert</option><option>Clôturé</option><option>Archivé</option><option>En attente</option><option>Correction demandée</option></select></label></div>;
 }
 
-function FoldersPage({ folders, department, setDepartment, status, setStatus, onDetails }: {
-  folders: FolderRecord[]; department: string; setDepartment: (value: string) => void; status: string; setStatus: (value: string) => void; onDetails: (folder: FolderRecord) => void;
+function FoldersPage({ folders, documents, theme, department, setDepartment, status, setStatus, onDetails, onDocument, onMoveDocument }: {
+  folders: FolderRecord[]; documents: DocumentRecord[]; theme: FileTheme;
+  department: string; setDepartment: (value: string) => void; status: string; setStatus: (value: string) => void;
+  onDetails: (folder: FolderRecord) => void; onDocument: (document: DocumentRecord) => void;
+  onMoveDocument: (documentId: string, folder: FolderRecord) => void;
 }) {
-  const [page, setPage] = useState(1);
-  const pageSize = 10;
-  const pageCount = Math.max(1, Math.ceil(folders.length / pageSize));
-  const currentPage = Math.min(page, pageCount);
-  const pageRows = folders.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const selectedFolder = folders.find((folder) => folder.id === selectedFolderId);
+  const folderDocuments = documents.filter((document) => document.folderId === selectedFolderId);
   return <>
-    <div className="list-summary"><div className="summary-count"><strong>{folders.length}</strong><span>dossiers affichés</span></div><span className="summary-separator" /><span className="summary-muted">Structure documentaire · {departments.length} directions</span></div>
-    <section className="panel data-panel"><FilterBar department={department} setDepartment={setDepartment} status={status} setStatus={setStatus} /><div className="table-scroll"><table><thead><tr><th>Référence / Intitulé</th><th>Catégorie</th><th>Service responsable</th><th>Responsable</th><th>Confidentialité</th><th>Statut</th><th /></tr></thead><tbody>
-      {pageRows.map((folder) => <tr key={folder.id}><td><button className="table-main-cell" onClick={() => onDetails(folder)} type="button"><strong>{folder.title}</strong><small>{folder.reference}</small></button></td><td>{folder.category}</td><td>{folder.department}</td><td><span className="table-person"><span className="tiny-avatar">{initials(folder.owner)}</span>{folder.owner}</span></td><td><span className={`confidentiality ${folder.confidentiality === "Confidentiel" ? "confidential" : ""}`}><LockKeyhole size={12} />{folder.confidentiality}</span></td><td><span className={`status-pill ${folder.status === "Ouvert" ? "status-blue" : "status-gray"}`}>{folder.status}</span></td><td><button className="row-action" onClick={() => onDetails(folder)} aria-label={`Ouvrir ${folder.title}`} type="button"><ChevronRight size={17} /></button></td></tr>)}
-      {!folders.length && <tr><td className="empty-row" colSpan={7}>Aucun dossier ne correspond à ces critères.</td></tr>}
-    </tbody></table></div><div className="table-footer"><span>{folders.length ? `Affichage de ${(currentPage - 1) * pageSize + 1} à ${Math.min(currentPage * pageSize, folders.length)} sur ${folders.length}` : "Aucun dossier"}</span><div><button onClick={() => setPage(currentPage - 1)} disabled={currentPage === 1} aria-label="Page précédente" type="button"><ChevronLeft size={15} /></button><span>{currentPage} / {pageCount}</span><button onClick={() => setPage(currentPage + 1)} disabled={currentPage === pageCount} aria-label="Page suivante" type="button"><ChevronRight size={15} /></button></div></div></section>
+    <div className="list-summary"><div className="summary-count"><strong>{selectedFolder ? folderDocuments.length : folders.length}</strong><span>{selectedFolder ? "fichiers dans ce dossier" : "dossiers affichés"}</span></div><span className="summary-separator" /><span className="summary-muted">Explorateur documentaire · glissez un fichier sur un dossier pour le classer</span></div>
+    <section className="file-explorer panel folder-browser" data-file-theme={theme}>
+      <div className="file-explorer-toolbar">
+        <div className="file-window-controls" aria-hidden="true"><i /><i /><i /></div>
+        <div className="file-breadcrumb"><HardDrive size={14} /> Archives <ChevronRight size={13} /> {selectedFolder ? <><button onClick={() => setSelectedFolderId(null)} type="button">Dossiers</button><ChevronRight size={13} />{selectedFolder.title}</> : "Dossiers"}</div>
+        <span className="file-view-label">{theme === "mac" ? "Finder" : theme === "windows" ? "Explorateur de fichiers" : "Fichiers"}</span>
+      </div>
+      <div className="file-explorer-heading"><div><h3>{selectedFolder?.title ?? "Dossiers et fichiers"}</h3><p>{selectedFolder ? `${selectedFolder.reference} · ${selectedFolder.department} · cliquez sur un fichier pour le lire` : "Ouvrez un dossier pour consulter ses fichiers, ou déposez un fichier dessus pour le classer."}</p></div><span className="file-item-count">{selectedFolder ? `${folderDocuments.length} fichiers` : `${folders.length} dossiers`}</span></div>
+      {!selectedFolder && <FilterBar department={department} setDepartment={setDepartment} status={status} setStatus={setStatus} />}
+      <div className="file-explorer-grid folder-explorer-grid">
+        {!selectedFolder && folders.map((folder) => <button
+          className={`desktop-item folder-item ${dropTarget === folder.id ? "drop-target" : ""}`}
+          key={folder.id}
+          onClick={() => setSelectedFolderId(folder.id)}
+          onDragOver={(event) => { if (event.dataTransfer.types.includes("text/plain")) event.preventDefault(); }}
+          onDragEnter={() => setDropTarget(folder.id)}
+          onDragLeave={() => setDropTarget(null)}
+          onDrop={(event) => {
+            event.preventDefault();
+            const documentId = event.dataTransfer.getData("text/plain");
+            if (documentId) onMoveDocument(documentId, folder);
+            setDropTarget(null);
+          }}
+          type="button"
+        ><FolderOpen size={34} /><strong>{folder.title}</strong><small>{folder.reference} · {folder.category}</small></button>)}
+        {selectedFolder && folderDocuments.map((document) => <button
+          className="desktop-item document-item"
+          key={document.id}
+          draggable
+          onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", document.id); }}
+          onClick={() => onDocument(document)}
+          type="button"
+        ><File size={31} /><strong>{document.title}</strong><small>{document.reference} · {document.version} · {document.status}</small></button>)}
+        {!selectedFolder && !folders.length && <div className="empty-documents">Aucun dossier ne correspond à ces critères.</div>}
+        {selectedFolder && !folderDocuments.length && <div className="empty-documents">Aucun fichier associé à ce dossier.</div>}
+      </div>
+      {selectedFolder && <div className="file-folder-actions"><button className="button-secondary" onClick={() => onDetails(selectedFolder)} type="button"><Eye size={15} />Détails du dossier</button><button className="button-secondary" onClick={() => setSelectedFolderId(null)} type="button"><ChevronLeft size={15} />Retour aux dossiers</button></div>}
+    </section>
   </>;
 }
 
@@ -730,7 +1383,7 @@ function PhysicalPage({ loans, onNavigate }: { loans: DemoState["loans"]; onNavi
   return <>
     <div className="physical-metrics"><div className="physical-metric"><span className="metric-square navy"><Archive size={17} /></span><span><strong>{archiveLocations.length}</strong><small>emplacements</small></span></div><div className="physical-metric"><span className="metric-square green"><Boxes size={17} /></span><span><strong>{occupiedCapacity}</strong><small>dossiers inventoriés</small></span></div><div className="physical-metric"><span className="metric-square amber"><ArrowLeftRight size={17} /></span><span><strong>{activeLoans}</strong><small>prêts actifs</small></span></div><div className="physical-metric"><span className="metric-square slate"><HardDrive size={17} /></span><span><strong>{Math.round(occupiedCapacity / totalCapacity * 100)} %</strong><small>capacité occupée</small></span></div></div>
     <div className="physical-layout"><section className="panel location-panel"><div className="panel-heading"><div><h3>Inventaire des emplacements</h3><p>SIÈGE CENTRAL <ChevronRight size={12} /> ARCHIVES CENTRALES</p></div><button className="more-button" aria-label="Options d'inventaire" onClick={() => onNavigate("reports")} type="button"><MoreHorizontal size={19} /></button></div><label className="location-search"><Search size={15} /><input value={locationQuery} onChange={(event) => setLocationQuery(event.target.value)} placeholder="Rechercher une boîte ou un rayon…" /></label><div className="location-list">{shown.map((location) => <button className={`location-row ${activeLocation.code === location.code ? "selected" : ""}`} key={location.code} onClick={() => setActiveLocation(location)} type="button"><span className="box-symbol"><PackageOpen size={17} /></span><span className="location-row-copy"><strong>Boîte {location.code}</strong><small>{location.place}</small></span><span className="location-capacity"><span><i style={{ width: `${Math.min(location.contents / location.capacity * 100, 100)}%` }} /></span><small>{location.contents} / {location.capacity}</small></span><ChevronRight size={15} /></button>)}{!shown.length && <div className="empty-row">Aucun emplacement trouvé.</div>}</div><div className="location-note"><LockKeyhole size={14} />Les emplacements présentés sont des données de démonstration.</div></section>
-      <section className="panel location-detail"><div className="location-map-header"><div><div className="eyebrow">EMPLACEMENT SÉLECTIONNÉ</div><h3>Boîte {activeLocation.code}</h3></div><span className={`status-pill ${activeLocation.status === "Pleine" ? "status-red" : activeLocation.status === "Presque pleine" ? "status-amber" : "status-green"}`}>{activeLocation.status}</span></div><div className="location-crumb"><span>Siège central</span><ChevronRight size={14} /><span>Salle des archives A</span><ChevronRight size={14} /><span>Rayonnage R03</span><ChevronRight size={14} /><strong>{activeLocation.code}</strong></div><div className="shelf-visual"><div className="shelf-label">RAYONNAGE R03 <span>· ÉTAGÈRE E02</span></div><div className="shelf-boxes">{archiveLocations.slice(0, 5).map((location) => <button key={location.code} onClick={() => setActiveLocation(location)} className={`shelf-box ${activeLocation.code === location.code ? "selected" : ""} ${location.status === "Pleine" ? "full" : ""}`} type="button"><PackageOpen size={18} /><span>{location.code}</span></button>)}</div><div className="shelf-board" /></div><div className="location-details-grid"><div><small>Capacité</small><strong>{activeLocation.contents} <span>/ {activeLocation.capacity} dossiers</span></strong></div><div><small>Taux d’occupation</small><strong>{Math.round(activeLocation.contents / activeLocation.capacity * 100)} %</strong></div><div><small>Dernier inventaire</small><strong>18 nov. 2026</strong></div><div><small>Responsable</small><strong>A. Adjovi</strong></div></div><button className="button-secondary location-action" onClick={() => onNavigate("search")} type="button"><FileSearch size={15} />Rechercher dans cet emplacement</button></section>
+      <section className="panel location-detail"><div className="location-map-header"><div><div className="eyebrow">EMPLACEMENT SÉLECTIONNÉ</div><h3>Boîte {activeLocation.code}</h3></div><span className={`status-pill ${activeLocation.status === "Pleine" ? "status-red" : activeLocation.status === "Presque pleine" ? "status-amber" : "status-green"}`}>{activeLocation.status}</span></div><div className="location-crumb"><span>Siège central</span><ChevronRight size={14} /><span>Salle des archives A</span><ChevronRight size={14} /><span>Rayonnage R03</span><ChevronRight size={14} /><strong>{activeLocation.code}</strong></div><div className="shelf-visual"><div className="shelf-label">RAYONNAGE R03 <span>· ÉTAGÈRE E02</span></div><div className="shelf-boxes">{archiveLocations.slice(0, 5).map((location) => <button key={location.code} onClick={() => setActiveLocation(location)} className={`shelf-box ${activeLocation.code === location.code ? "selected" : ""} ${location.status === "Pleine" ? "full" : ""}`} type="button"><PackageOpen size={18} /><span>{location.code}</span></button>)}</div><div className="shelf-board" /></div><div className="location-details-grid"><div><small>Capacité</small><strong>{activeLocation.contents} <span>/ {activeLocation.capacity} dossiers</span></strong></div><div><small>Taux d’occupation</small><strong>{Math.round(activeLocation.contents / activeLocation.capacity * 100)} %</strong></div><div><small>Dernier inventaire</small><strong>18 nov. 2026</strong></div><div><small>Responsable</small><strong>A. Bemba</strong></div></div><button className="button-secondary location-action" onClick={() => onNavigate("search")} type="button"><FileSearch size={15} />Rechercher dans cet emplacement</button></section>
     </div>
   </>;
 }
@@ -774,8 +1427,91 @@ function UsersPage({ onProfile }: { onProfile: (profile: UserProfile) => void })
   </>;
 }
 
-function OrganizationsPage({ activeId, onSwitch }: { activeId: string; onSwitch: (id: string) => void }) {
+function OrganizationCards({ activeId, onSwitch }: { activeId: string; onSwitch: (id: string) => void }) {
   return <><div className="admin-notice"><Building2 size={17} /><span><strong>Espaces de présentation isolés dans le navigateur</strong> · chaque organisation a ses propres jeux de données fictifs.</span></div><div className="organization-grid">{organizations.map((organization) => <article className={`organization-card ${organization.id === activeId ? "active" : ""}`} key={organization.id}><div className="organization-card-top"><span className="organization-large-avatar">{organization.initials}</span>{organization.id === activeId && <span className="status-pill status-green"><Check size={12} />Espace actif</span>}</div><div className="eyebrow">{organization.sector}</div><h3>{organization.name}</h3><p><Building2 size={14} />{organization.location}</p><div className="organization-card-footer"><span><Database size={14} />Jeu de données de démonstration</span><button className={organization.id === activeId ? "button-secondary" : "button-primary"} disabled={organization.id === activeId} onClick={() => onSwitch(organization.id)} type="button">{organization.id === activeId ? "Espace actuel" : "Ouvrir l’espace"}{organization.id !== activeId && <ChevronRight size={15} />}</button></div></article>)}</div></>;
+}
+
+function OrganizationsPage({ activeOrg, activeId, data, onSwitch, onCreate, onArchive, onOpen }: {
+  activeOrg: (typeof organizations)[number];
+  activeId: string;
+  data: DemoState;
+  onSwitch: (id: string) => void;
+  onCreate: (subsidiary: Omit<DirectorySubsidiary, "id">) => void;
+  onArchive: (subsidiaryId: string, title: string, file: File) => Promise<void>;
+  onOpen: (attachment: ArchivedAttachment) => Promise<Blob | null>;
+}) {
+  const [openedFile, setOpenedFile] = useState<{ id: string; url: string } | null>(null);
+  const [uploadErrors, setUploadErrors] = useState<Record<string, string>>({});
+  useEffect(() => () => {
+    if (openedFile) URL.revokeObjectURL(openedFile.url);
+  }, [openedFile]);
+
+  function createSubsidiary(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    onCreate({
+      name: String(formData.get("name") ?? "").trim(),
+      type: String(formData.get("type") ?? "").trim(),
+      address: String(formData.get("address") ?? "").trim(),
+      city: String(formData.get("city") ?? "").trim(),
+      manager: String(formData.get("manager") ?? "").trim(),
+      email: String(formData.get("email") ?? "").trim(),
+      phone: String(formData.get("phone") ?? "").trim(),
+    });
+    event.currentTarget.reset();
+  }
+
+  async function showAttachment(attachment: ArchivedAttachment) {
+    const file = await onOpen(attachment);
+    if (file) setOpenedFile({ id: attachment.id, url: URL.createObjectURL(file) });
+  }
+
+  return <>
+    <div className="admin-notice"><Building2 size={17} /><span><strong>Répertoire de l’organisation active</strong> · les filiales, coordonnées, pièces archivées et consultations sont isolées pour « {activeOrg.name} ».</span></div>
+    <OrganizationCards activeId={activeId} onSwitch={onSwitch} />
+    <section className="panel subsidiary-panel">
+      <div className="panel-heading"><div><span className="eyebrow">RÉPERTOIRE · {activeOrg.name.toUpperCase()}</span><h3>Filiales et établissements rattachés</h3><p>Coordonnées et archives propres à l’organisation sélectionnée.</p></div><span className="status-pill status-blue">{data.subsidiaries.length} structure(s)</span></div>
+      <form className="subsidiary-create-form" onSubmit={createSubsidiary}>
+        <label>Nom de la filiale / structure<input name="name" required maxLength={120} placeholder="Ex. Direction régionale de l’Ombella-M’Poko" /></label>
+        <label>Type de structure<input name="type" required maxLength={80} placeholder="Direction régionale, agence…" /></label>
+        <label>Adresse<input name="address" required maxLength={160} placeholder="Rue, quartier, repère" /></label>
+        <label>Ville<input name="city" required maxLength={80} placeholder="Bangui" /></label>
+        <label>Responsable<input name="manager" required maxLength={100} placeholder="Nom du responsable" /></label>
+        <label>Courriel<input name="email" type="email" maxLength={120} placeholder="contact@organisation.cf" /></label>
+        <label>Téléphone<input name="phone" type="tel" maxLength={40} placeholder="+236 ..." /></label>
+        <button className="button-primary" type="submit"><Plus size={15} />Ajouter au répertoire</button>
+      </form>
+      <div className="subsidiary-list">{data.subsidiaries.map((subsidiary) => {
+        const attachments = data.subsidiaryAttachments.filter((item) => item.parentId === subsidiary.id);
+        return <article className="subsidiary-card" key={subsidiary.id}>
+          <div className="subsidiary-card-heading"><span className="registry-icon"><Building2 size={17} /></span><div><h4>{subsidiary.name}</h4><small>{subsidiary.type} · {subsidiary.city}</small></div><span className="status-pill status-gray">{attachments.length} pièce(s)</span></div>
+          <div className="subsidiary-details"><span><strong>Adresse</strong>{subsidiary.address}, {subsidiary.city}</span><span><strong>Responsable</strong>{subsidiary.manager}</span><span><strong>Courriel</strong>{subsidiary.email || "Non renseigné"}</span><span><strong>Téléphone</strong>{subsidiary.phone || "Non renseigné"}</span></div>
+          <form className="subsidiary-file-form" onSubmit={(event) => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const formData = new FormData(form);
+            const file = formData.get("file");
+            if (file && typeof file !== "string" && file.size > 0) {
+              setUploadErrors((current) => ({ ...current, [subsidiary.id]: "" }));
+              void onArchive(subsidiary.id, String(formData.get("title") ?? ""), file);
+              form.reset();
+            } else {
+              setUploadErrors((current) => ({ ...current, [subsidiary.id]: "Sélectionnez un fichier valide avant l’archivage." }));
+            }
+          }}>
+            <label>Intitulé du document<input name="title" maxLength={160} placeholder="Ex. Rapport d’activité" /></label>
+            <label className="subsidiary-upload">Fichier à archiver<input name="file" type="file" required accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,application/pdf,image/jpeg,image/png,image/tiff" /></label>
+            <button className="button-secondary" type="submit"><Upload size={15} />Archiver dans cette filiale</button>
+          </form>
+          {uploadErrors[subsidiary.id] && <p className="form-error">{uploadErrors[subsidiary.id]}</p>}
+          {attachments.length > 0 && <div className="subsidiary-attachments">{attachments.map((attachment) => <div className="archived-attachment-row" key={attachment.id}><FileText size={15} /><span><strong>{attachment.title}</strong><small>{attachment.reference} · {attachment.fileName} · {attachment.archivedAt} · {attachment.archivedBy}</small></span><button className="text-button" onClick={() => void showAttachment(attachment)} type="button">Consulter</button></div>)}</div>}
+          {openedFile && attachments.some((item) => item.id === openedFile.id) && <div className="attachment-preview"><a href={openedFile.url} target="_blank" rel="noreferrer">Ouvrir le fichier dans un nouvel onglet</a><iframe src={openedFile.url} title="Aperçu de la pièce archivée" /></div>}
+        </article>;
+      })}</div>
+      {!data.subsidiaries.length && <div className="empty-documents">Aucune filiale enregistrée. Utilisez le formulaire pour en ajouter une.</div>}
+      <div className="directory-trace"><div className="panel-heading"><div><h4><History size={15} /> Traçabilité du répertoire</h4><p>Création des fiches, archivage et consultations de pièces.</p></div></div>{data.directoryTrace.length ? data.directoryTrace.slice(0, 12).map((event) => <div className="trace-row" key={event.id}><span>{event.actor}</span><strong>{event.action}</strong><span>{event.subject}</span><time>{event.time}</time></div>) : <div className="empty-documents">Les opérations du répertoire apparaîtront ici.</div>}</div>
+    </section>
+  </>;
 }
 
 function RetentionPage() {
@@ -791,8 +1527,97 @@ function ReportsPage({ data }: { data: DemoState }) {
   return <><div className="stats-grid report-stats"><StatCard title="Dossiers" value={formatNumber(data.folders.length)} note="Dans l’espace courant" icon={FolderClosed} tone="icon-blue" /><StatCard title="Documents" value={formatNumber(data.documents.length)} note="Indexés localement" icon={FileText} tone="icon-slate" /><StatCard title="Prêts en cours" value={formatNumber(data.loans.filter((loan) => loan.status === "En circulation").length)} note="Données de démonstration" icon={ArrowLeftRight} tone="icon-green" /><StatCard title="Activité tracée" value={formatNumber(data.activities.length)} note="Dernières opérations" icon={History} tone="icon-amber" /></div><section className="panel report-panel"><div className="panel-heading"><div><h3>Documents par catégorie</h3><p>Comptage calculé à partir des documents de cet espace</p></div><span className="report-source"><Database size={14} />Source : données locales</span></div><div className="report-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={rows} layout="vertical" margin={{ top: 8, right: 24, left: 18, bottom: 0 }}><CartesianGrid horizontal={false} stroke="#edf0f4" /><XAxis type="number" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: "#8290a1" }} /><Tooltip contentStyle={{ border: "1px solid #e8edf2", borderRadius: 9, fontSize: 12 }} /><Bar dataKey="count" fill="#183b5b" radius={[0, 4, 4, 0]} maxBarSize={20} /></BarChart></ResponsiveContainer></div><div className="report-category-list">{rows.map((row) => <div key={row.category}><span>{row.category}</span><strong>{row.count}</strong><div><i style={{ width: `${Math.max(3, row.count / Math.max(...rows.map((item) => item.count)) * 100)}%` }} /></div></div>)}</div></section><button className="button-secondary" onClick={() => { const csv = ["Catégorie;Documents", ...rows.map((row) => `${row.category};${row.count}`)].join("\r\n"); const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" })); link.download = "archivia-rapport-categories.csv"; link.click(); URL.revokeObjectURL(link.href); }} type="button"><Download size={15} />Exporter les indicateurs en CSV</button></>;
 }
 
-function SettingsPage({ org }: { org: (typeof organizations)[number] }) {
-  return <div className="settings-layout"><section className="panel settings-main"><div className="panel-heading"><div><h3>Configuration de l’espace</h3><p>Identité et paramètres de démonstration</p></div><span className="status-pill status-amber">Local</span></div><div className="settings-row"><span className="settings-icon"><Building2 size={17} /></span><span><strong>Organisation active</strong><small>{org.name}</small></span><span>{org.sector}</span></div><div className="settings-row"><span className="settings-icon"><GlobeIcon /></span><span><strong>Localisation</strong><small>Fuseau horaire de présentation</small></span><span>Africa / Porto-Novo</span></div><div className="settings-row"><span className="settings-icon"><HardDrive size={17} /></span><span><strong>Stockage</strong><small>Indicateur visuel, sans mesure réelle</small></span><span>Non connecté</span></div><div className="settings-row"><span className="settings-icon"><ShieldCheck size={17} /></span><span><strong>Mode de session</strong><small>Profil fictif enregistré dans ce navigateur</small></span><span>Démonstration locale</span></div><div className="settings-note"><LockKeyhole size={16} /><span><strong>Cette démo n’est pas un système de production.</strong><br />Les profils, permissions et données sont fictifs et ne fournissent aucune protection d’accès.</span></div></section><section className="panel settings-side"><div className="panel-heading"><div><h3>Configuration sectorielle</h3><p>Modèle adapté à l’organisation</p></div></div><div className="sector-preview"><div className="sector-icon"><BriefcaseBusiness size={19} /></div><strong>{org.sector}</strong><span>Référentiels documentaires configurables par organisation</span><div className="sector-chips"><i>Dossiers</i><i>Catégories</i><i>Workflows</i><i>Conservation</i></div></div><div className="settings-placeholder"><Settings2 size={17} /><span>Les paramètres modifiables sont illustratifs dans cette version de démonstration.</span></div></section></div>;
+function SettingsPage({ org, fileTheme, onFileThemeChange, theme, onThemeChange, textScale, onTextScaleChange, iconScale, onIconScaleChange, language, onLanguageChange, customMenus, onCustomMenusChange, customModules, onCustomModulesChange, modules, onResetDashboardOrder, onSync, onCheckUpdates }: {
+  org: (typeof organizations)[number]; fileTheme: FileTheme; onFileThemeChange: (theme: FileTheme) => void;
+  theme: AppTheme; onThemeChange: (theme: AppTheme) => void;
+  textScale: number; onTextScaleChange: (scale: number) => void;
+  iconScale: number; onIconScaleChange: (scale: number) => void;
+  language: Language; onLanguageChange: (language: Language) => void;
+  customMenus: CustomMenu[]; onCustomMenusChange: (menus: CustomMenu[]) => void;
+  customModules: CustomModule[]; onCustomModulesChange: (modules: CustomModule[]) => void;
+  modules: { label: string; key: ViewKey; icon: IconType; group: string }[];
+  onResetDashboardOrder: () => void; onSync: () => void; onCheckUpdates: () => void;
+}) {
+  const [menuLabel, setMenuLabel] = useState("");
+  const [menuView, setMenuView] = useState<ViewKey>("folders");
+  const [moduleLabel, setModuleLabel] = useState("");
+  const [moduleDescription, setModuleDescription] = useState("");
+  const [moduleView, setModuleView] = useState<ViewKey>("folders");
+  const menuOptions = modules.filter((item) => item.key !== "settings");
+
+  function addMenu() {
+    const label = menuLabel.trim();
+    if (!label) return;
+    onCustomMenusChange([...customMenus, { id: crypto.randomUUID(), label, view: menuView }]);
+    setMenuLabel("");
+  }
+
+  function addModule() {
+    const label = moduleLabel.trim();
+    if (!label) return;
+    onCustomModulesChange([...customModules, {
+      id: crypto.randomUUID(),
+      label,
+      description: moduleDescription.trim() || localizedText(language, "Module personnalisé", "Custom module", "وحدة مخصصة"),
+      view: moduleView,
+    }]);
+    setModuleLabel("");
+    setModuleDescription("");
+  }
+
+  return <div className="settings-workspace" dir={language === "ar" ? "rtl" : "ltr"}>
+    <div className="settings-layout">
+      <section className="panel settings-main">
+        <div className="panel-heading"><div><h3>Configuration de l’espace</h3><p>Identité et paramètres propres à cette organisation</p></div><span className="status-pill status-amber">Démonstration locale</span></div>
+        <div className="settings-row"><span className="settings-icon"><Building2 size={17} /></span><span><strong>Organisation active</strong><small>{org.name}</small></span><span>{org.sector}</span></div>
+        <div className="settings-row"><span className="settings-icon"><GlobeIcon /></span><span><strong>Localisation</strong><small>Fuseau horaire de présentation</small></span><span>Africa / Bangui</span></div>
+        <div className="settings-row"><span className="settings-icon"><HardDrive size={17} /></span><span><strong>Espace cloud</strong><small>Connexion à l’espace acheté auprès d’Archivia</small></span><span>Non connecté</span></div>
+        <div className="settings-row"><span className="settings-icon"><ShieldCheck size={17} /></span><span><strong>Session</strong><small>Profil fictif enregistré dans ce navigateur</small></span><span>Locale</span></div>
+        <div className="settings-note"><LockKeyhole size={16} /><span><strong>Cette démo n’est pas un système de production.</strong><br />Les profils et permissions sont fictifs; aucune donnée ne quitte ce navigateur.</span></div>
+      </section>
+      <section className="panel settings-side">
+        <div className="panel-heading"><div><h3>Modules métiers</h3><p>Noyau commun, fonctions adaptées à votre institution</p></div></div>
+        <div className="sector-preview"><div className="sector-icon"><BriefcaseBusiness size={19} /></div><strong>{org.sector}</strong><span>Référentiels et workflows sectoriels affichés sur le tableau de bord.</span><div className="sector-chips"><i>Dossiers</i><i>Workflows</i><i>Conservation</i><i>Indicateurs</i></div></div>
+        <div className="settings-placeholder"><Settings2 size={17} /><span>Les règles métier et habilitations réelles requièrent un service serveur.</span></div>
+      </section>
+    </div>
+    <section className="panel settings-feature-panel">
+      <div className="panel-heading"><div><h3>Synchronisation et mises à jour</h3><p>Actions administratives de l’espace client</p></div><span className="status-pill status-gray">Services non configurés</span></div>
+      <div className="settings-service-grid">
+        <article className="settings-service"><span className="settings-service-icon"><CloudUpload size={19} /></span><div><strong>Synchroniser avec le cloud Archivia</strong><p>La synchronisation mettra les données de cet espace en ligne une fois le service cloud connecté.</p><small>Aucune synchronisation effectuée · espace cloud non connecté</small></div><button className="button-primary" onClick={onSync} type="button"><CloudUpload size={15} />Synchroniser</button></article>
+        <article className="settings-service"><span className="settings-service-icon"><RefreshCw size={19} /></span><div><strong>Rechercher une mise à jour</strong><p>Consultez les versions proposées par Archivia lorsque le canal de mise à jour sera disponible.</p><small>Vérification non disponible dans cette démonstration</small></div><button className="button-secondary" onClick={onCheckUpdates} type="button"><RefreshCw size={15} />Vérifier</button></article>
+      </div>
+    </section>
+    <section className="panel settings-feature-panel">
+      <div className="panel-heading"><div><h3>{localizedText(language, "Personnalisation de l’interface", "Interface customization", "تخصيص الواجهة")}</h3><p>{localizedText(language, "Préférences enregistrées séparément pour cette organisation.", "Preferences saved separately for this organization.", "يتم حفظ التفضيلات بشكل منفصل لهذه المؤسسة.")}</p></div></div>
+      <div className="preference-row"><div><strong>{localizedText(language, "Langue", "Language", "اللغة")}</strong><small>{localizedText(language, "Choisissez la langue de l’interface.", "Choose the interface language.", "اختر لغة الواجهة.")}</small></div><select value={language} onChange={(event) => onLanguageChange(event.target.value as Language)} aria-label={localizedText(language, "Langue de l’interface", "Interface language", "لغة الواجهة")}><option value="fr">Français</option><option value="en">English</option><option value="ar">العربية</option></select></div>
+      <div className="preference-row"><div><strong>{localizedText(language, "Thème visuel", "Visual theme", "المظهر")}</strong><small>{localizedText(language, "Choisissez les couleurs de l’espace.", "Choose the workspace colors.", "اختر ألوان مساحة العمل.")}</small></div><select value={theme} onChange={(event) => onThemeChange(event.target.value as AppTheme)} aria-label={localizedText(language, "Thème visuel", "Visual theme", "المظهر")}><option value="light">{localizedText(language, "Clair", "Light", "فاتح")}</option><option value="dark">{localizedText(language, "Sombre", "Dark", "داكن")}</option><option value="ocean">{localizedText(language, "Océan", "Ocean", "محيطي")}</option></select></div>
+      <div className="preference-row"><div><strong>{localizedText(language, "Taille du texte et de l’interface", "Text and interface size", "حجم النص والواجهة")} · {Math.round(textScale * 100)}%</strong><small>{localizedText(language, "Ajustez l’échelle de l’interface.", "Adjust the interface scale.", "اضبط مقياس الواجهة.")}</small></div><input aria-label={localizedText(language, "Taille du texte", "Text size", "حجم النص")} type="range" min="0" max="3" step="1" value={allowedTextScales.indexOf(textScale)} onChange={(event) => onTextScaleChange(allowedTextScales[Number(event.target.value)])} /></div>
+      <div className="preference-row"><div><strong>{localizedText(language, "Taille des icônes", "Icon size", "حجم الأيقونات")} · {Math.round(iconScale * 100)}%</strong><small>{localizedText(language, "Agrandissez ou réduisez les icônes de l’interface.", "Increase or decrease interface icons.", "كبّر أو صغّر أيقونات الواجهة.")}</small></div><input aria-label={localizedText(language, "Taille des icônes", "Icon size", "حجم الأيقونات")} type="range" min="0" max="3" step="1" value={allowedIconScales.indexOf(iconScale)} onChange={(event) => onIconScaleChange(allowedIconScales[Number(event.target.value)])} /></div>
+      <div className="preference-row"><div><strong>{localizedText(language, "Style des dossiers et fichiers", "Folder and file style", "نمط المجلدات والملفات")}</strong><small>{localizedText(language, "Choisissez l’inspiration de l’explorateur.", "Choose the file explorer style.", "اختر نمط مستكشف الملفات.")}</small></div><select value={fileTheme} onChange={(event) => onFileThemeChange(event.target.value as FileTheme)} aria-label={localizedText(language, "Style de l’explorateur de fichiers", "File explorer style", "نمط مستكشف الملفات")}><option value="mac">Apple · Finder</option><option value="windows">Windows · Explorateur de fichiers</option><option value="linux">Linux · Fichiers</option></select></div>
+      <div className="preference-row"><div><strong>{localizedText(language, "Disposition du tableau de bord", "Dashboard layout", "تخطيط لوحة التحكم")}</strong><small>{localizedText(language, "Glissez les poignées des panneaux pour les réordonner.", "Drag panel handles to reorder them.", "اسحب مقابض اللوحات لإعادة ترتيبها.")}</small></div><button className="button-secondary" onClick={onResetDashboardOrder} type="button">{localizedText(language, "Rétablir l’ordre initial", "Restore default order", "استعادة الترتيب الافتراضي")}</button></div>
+    </section>
+    <section className="panel settings-feature-panel menu-editor">
+      <div className="panel-heading"><div><h3>{localizedText(language, "Mes menus", "My menus", "قوائمي")}</h3><p>{localizedText(language, "Créez, renommez ou supprimez des raccourcis vers vos modules.", "Create, rename or remove shortcuts to your modules.", "أنشئ اختصارات لوحداتك أو أعد تسميتها أو احذفها.")}</p></div></div>
+      <div className="custom-menu-create"><label>{localizedText(language, "Nom du menu", "Menu name", "اسم القائمة")}<input value={menuLabel} onChange={(event) => setMenuLabel(event.target.value)} maxLength={32} placeholder={localizedText(language, "Ex. Archives prioritaires", "e.g. Priority archives", "مثال: الأرشيف ذو الأولوية")} /></label><label>{localizedText(language, "Module lié", "Linked module", "الوحدة المرتبطة")}<select value={menuView} onChange={(event) => setMenuView(event.target.value as ViewKey)}>{menuOptions.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label><button className="button-primary" onClick={addMenu} disabled={!menuLabel.trim()} type="button"><Plus size={15} />{localizedText(language, "Ajouter", "Add", "إضافة")}</button></div>
+      {customMenus.length > 0 ? <div className="custom-menu-list">{customMenus.map((item) => <div className="custom-menu-row" key={item.id}><input aria-label="Nom du raccourci" value={item.label} maxLength={32} onChange={(event) => onCustomMenusChange(customMenus.map((menu) => menu.id === item.id ? { ...menu, label: event.target.value } : menu))} /><select aria-label="Module associé" value={item.view} onChange={(event) => onCustomMenusChange(customMenus.map((menu) => menu.id === item.id ? { ...menu, view: event.target.value as ViewKey } : menu))}>{menuOptions.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}</select><button className="icon-button custom-menu-delete" onClick={() => onCustomMenusChange(customMenus.filter((menu) => menu.id !== item.id))} type="button" aria-label={`Supprimer le menu ${item.label}`}><X size={16} /></button></div>)}</div> : <div className="custom-menu-empty">Aucun menu personnalisé pour le moment.</div>}
+    </section>
+    <section className="panel settings-feature-panel menu-editor">
+      <div className="panel-heading"><div><h3>{localizedText(language, "Modules personnalisés", "Custom modules", "الوحدات المخصصة")}</h3><p>{localizedText(language, "Ajoutez des modules adaptés à cette administration et choisissez leur page de destination.", "Add modules for this organization and choose their destination page.", "أضف وحدات لهذه المؤسسة واختر صفحة الوجهة.")}</p></div></div>
+      <div className="custom-menu-create custom-module-create">
+        <label>{localizedText(language, "Nom du module", "Module name", "اسم الوحدة")}<input value={moduleLabel} onChange={(event) => setModuleLabel(event.target.value)} maxLength={40} placeholder={localizedText(language, "Ex. Suivi des conventions", "e.g. Agreement tracking", "مثال: متابعة الاتفاقيات")} /></label>
+        <label>{localizedText(language, "Description", "Description", "الوصف")}<input value={moduleDescription} onChange={(event) => setModuleDescription(event.target.value)} maxLength={100} placeholder={localizedText(language, "Fonction du module", "What this module does", "وظيفة الوحدة")} /></label>
+        <label>{localizedText(language, "Page associée", "Destination", "صفحة الوجهة")}<select value={moduleView} onChange={(event) => setModuleView(event.target.value as ViewKey)}>{menuOptions.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+        <button className="button-primary" onClick={addModule} disabled={!moduleLabel.trim()} type="button"><Plus size={15} />{localizedText(language, "Ajouter", "Add", "إضافة")}</button>
+      </div>
+      {customModules.length > 0 ? <div className="custom-menu-list">{customModules.map((item) => <div className="custom-module-row" key={item.id}>
+        <input aria-label={localizedText(language, "Nom du module", "Module name", "اسم الوحدة")} value={item.label} maxLength={40} onChange={(event) => onCustomModulesChange(customModules.map((module) => module.id === item.id ? { ...module, label: event.target.value } : module))} />
+        <input aria-label={localizedText(language, "Description du module", "Module description", "وصف الوحدة")} value={item.description} maxLength={100} onChange={(event) => onCustomModulesChange(customModules.map((module) => module.id === item.id ? { ...module, description: event.target.value } : module))} />
+        <select aria-label={localizedText(language, "Page associée", "Destination", "صفحة الوجهة")} value={item.view} onChange={(event) => onCustomModulesChange(customModules.map((module) => module.id === item.id ? { ...module, view: event.target.value as ViewKey } : module))}>{menuOptions.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}</select>
+        <button className="icon-button custom-menu-delete" onClick={() => onCustomModulesChange(customModules.filter((module) => module.id !== item.id))} type="button" aria-label={`${localizedText(language, "Supprimer le module", "Delete module", "حذف الوحدة")} ${item.label}`}><X size={16} /></button>
+      </div>)}</div> : <div className="custom-menu-empty">{localizedText(language, "Aucun module personnalisé.", "No custom modules yet.", "لا توجد وحدات مخصصة بعد.")}</div>}
+    </section>
+  </div>;
 }
 
 function DocumentDetail({ document: item, folder, fileUrl, onEdit, onDecide }: {

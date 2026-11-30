@@ -4,6 +4,7 @@ export type Organization = {
   sector: string;
   location: string;
   initials: string;
+  specialization: "health" | "municipal" | "education" | "finance" | "enterprise";
 };
 
 export type FolderRecord = {
@@ -48,17 +49,69 @@ export type ActivityRecord = {
   time: string;
 };
 
+export type DirectorySubsidiary = {
+  id: string;
+  name: string;
+  type: string;
+  address: string;
+  city: string;
+  manager: string;
+  email: string;
+  phone: string;
+};
+
+export type ArchivedAttachment = {
+  id: string;
+  parentId: string;
+  reference: string;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  archivedAt: string;
+  archivedBy: string;
+};
+
+export type TraceRecord = {
+  id: string;
+  actor: string;
+  action: string;
+  subject: string;
+  time: string;
+};
+
+export type NominativeRecord = {
+  id: string;
+  reference: string;
+  personName: string;
+  service: string;
+  recordType: string;
+  createdAt: string;
+  createdBy: string;
+};
+
 export type DemoState = {
   folders: FolderRecord[];
   documents: DocumentRecord[];
   loans: LoanRecord[];
   activities: ActivityRecord[];
+  subsidiaries: DirectorySubsidiary[];
+  subsidiaryAttachments: ArchivedAttachment[];
+  directoryTrace: TraceRecord[];
+  nominativeRecords: NominativeRecord[];
+  nominativeAttachments: ArchivedAttachment[];
+  nominativeTrace: TraceRecord[];
 };
 
+const centralAfricanLocation = "Bangui, République centrafricaine";
+
 export const organizations: Organization[] = [
-  { id: "ministere-finances", name: "Ministère des Finances", sector: "Administration publique", location: "Cotonou, Bénin", initials: "MF" },
-  { id: "banque-atlantique", name: "Banque Atlantique Démo", sector: "Banque & finance", location: "Cotonou, Bénin", initials: "BA" },
-  { id: "hopital-international", name: "Hôpital International Démo", sector: "Santé", location: "Porto-Novo, Bénin", initials: "HI" },
+  { id: "ministere-finances", name: "Ministère des Finances et du Budget", sector: "Administration publique", location: centralAfricanLocation, initials: "MF", specialization: "finance" },
+  { id: "ministere-sante", name: "Ministère de la Santé et de la Population", sector: "Administration sanitaire", location: centralAfricanLocation, initials: "MS", specialization: "health" },
+  { id: "mairie-demo", name: "Mairie de Bangui", sector: "Administration communale", location: centralAfricanLocation, initials: "MB", specialization: "municipal" },
+  { id: "ministere-education", name: "Ministère de l’Éducation nationale", sector: "Administration scolaire", location: centralAfricanLocation, initials: "ME", specialization: "education" },
+  { id: "banque-atlantique", name: "Banque Centrafricaine Démo", sector: "Banque & finance", location: centralAfricanLocation, initials: "BC", specialization: "enterprise" },
+  { id: "hopital-international", name: "Centre hospitalier universitaire de Bangui", sector: "Santé", location: centralAfricanLocation, initials: "CH", specialization: "health" },
 ];
 
 export const departments = [
@@ -79,7 +132,7 @@ export const categories = [
 
 const folderTitles = [
   "Dossier de marché public 2026", "Recrutement — campagne cadres", "Convention de coopération administrative",
-  "Suivi budgétaire — exercice 2026", "Contrat fournisseur — équipements", "Mission officielle à Parakou",
+  "Suivi budgétaire — exercice 2026", "Contrat fournisseur — équipements", "Mission officielle à Bangui",
   "Projet de modernisation des archives", "Correspondance administrative — T2",
   "Réforme de la chaîne de dépense", "Plan de formation des agents",
 ];
@@ -93,14 +146,56 @@ const documentTitles = [
   "Correspondance — demande d'arbitrage.pdf", "Ordre de service n° 018.pdf",
 ];
 
-const people = ["A. Adjovi", "M. Hounkpatin", "S. Dossou", "E. Kiki", "R. Azon", "C. Ahouansou"];
+const people = ["A. Zangba", "M. Bemba", "S. Mboli", "E. Koyangbo", "R. Ngbale", "C. Sélé"];
+
+function createSubsidiaries(orgId: string): DirectorySubsidiary[] {
+  const entries = orgId === "ministere-sante" || orgId === "hopital-international"
+    ? [
+      ["Centre hospitalier universitaire de Bangui", "Établissement hospitalier", "Avenue des Martyrs", "Bangui"],
+      ["Centre de santé de Bimbo", "Centre de santé", "Quartier Lakouanga", "Bimbo"],
+      ["Direction régionale sanitaire de l’Ombella-M’Poko", "Direction régionale", "Route de Boali", "Bimbo"],
+    ]
+    : orgId === "mairie-demo"
+      ? [
+        ["Mairie du 1er arrondissement", "Antenne municipale", "Avenue de l’Indépendance", "Bangui"],
+        ["Mairie du 3e arrondissement", "Antenne municipale", "Quartier Castors", "Bangui"],
+        ["Mairie de Bimbo", "Commune", "Centre-ville", "Bimbo"],
+      ]
+      : orgId === "ministere-education"
+        ? [
+          ["Lycée Barthélemy Boganda", "Établissement scolaire", "Avenue des Martyrs", "Bangui"],
+          ["Inspection académique de l’Ombella-M’Poko", "Inspection académique", "Centre-ville", "Bimbo"],
+          ["École primaire de Boy-Rabe", "Établissement scolaire", "Quartier Boy-Rabe", "Bangui"],
+        ]
+        : [
+          ["Direction régionale des Finances de l’Ombella-M’Poko", "Direction régionale", "Avenue de l’Indépendance", "Bangui"],
+          ["Agence de Berbérati", "Agence territoriale", "Centre-ville", "Berbérati"],
+          ["Agence de Bambari", "Agence territoriale", "Quartier administratif", "Bambari"],
+        ];
+  return entries.map(([name, type, address, city], index) => ({
+    id: `${orgId}-subsidiary-${index + 1}`,
+    name,
+    type,
+    address,
+    city,
+    manager: ["A. Zangba", "M. Bemba", "C. Sélé"][index],
+    email: `contact${index + 1}@${orgId}.demo`,
+    phone: `+236 70 00 0${index + 1} 00`,
+  }));
+}
 
 export function createDemoState(orgId: string): DemoState {
-  const departmentOffset = orgId === "banque-atlantique" ? 1 : orgId === "hopital-international" ? 3 : 0;
+  const departmentOffset = orgId === "banque-atlantique" ? 1 : orgId === "hopital-international" ? 3 : orgId === "ministere-sante" ? 2 : orgId === "mairie-demo" ? 4 : orgId === "ministere-education" ? 5 : 0;
   const folderLabels = orgId === "banque-atlantique"
     ? ["Dossier de crédit institutionnel", "Conformité — revue annuelle", "Contrat de financement", ...folderTitles.slice(2)]
     : orgId === "hopital-international"
-      ? ["Projet d'équipement biomédical", "Convention de soins", "Gestion des ressources humaines", ...folderTitles.slice(2)]
+      ? ["Projet d'équipement biomédical", "Convention de soins", "Planification des équipes de soins", "Rapport d’activité hospitalière", "Inspection des services hospitaliers", "Rapport technique biomédical", "Partenariat de santé", "Correspondance administrative hospitalière"]
+      : orgId === "ministere-sante"
+        ? ["Rapport sanitaire départemental", "Convention avec un centre de santé", "Inspection d'établissement sanitaire", "Rapport épidémiologique", "Politique nationale de santé", "Équipement biomédical", "Rapport d’activité sanitaire", "Correspondance avec les directions", "Dossier technique et financier"]
+        : orgId === "mairie-demo"
+          ? ["Registre des naissances — 2026", "Dossier de parcelle communale", "Délibération du conseil communal", "Courrier citoyen — demande d'attestation", "Marché public communal", "Budget communal — exercice 2026", "Autorisation d’urbanisme", "Arrêté municipal", "Registre des actes administratifs"]
+          : orgId === "ministere-education"
+            ? ["Archives d'examen national", "Dossier d'établissement scolaire", "Diplômes — session 2026", "Registre des examens", "Rapport de rentrée scolaire", "Correspondance académique", "Convention de partenariat éducatif", "Équipement des établissements"]
       : folderTitles;
   const folders = Array.from({ length: 30 }, (_, index): FolderRecord => ({
     id: `${orgId}-folder-${index + 1}`,
@@ -135,23 +230,34 @@ export function createDemoState(orgId: string): DemoState {
     status: index === 0 ? "En circulation" : index === 1 ? "En retard" : index === 2 ? "En attente" : "En circulation",
   }));
   const activities = [
-    { actor: "A. Adjovi", action: "a validé", subject: "Convention de coopération administrative", time: "Il y a 12 min" },
-    { actor: "M. Hounkpatin", action: "a ajouté", subject: "Note de cadrage — exercice 2026", time: "Il y a 38 min" },
-    { actor: "S. Dossou", action: "a créé", subject: "Dossier de marché public 2026", time: "Il y a 1 h" },
-    { actor: "E. Kiki", action: "a enregistré le retour de", subject: "Dossier de suivi budgétaire", time: "Il y a 2 h" },
-    { actor: "R. Azon", action: "a déplacé", subject: "Boîte B-014 · Rayonnage R03", time: "Il y a 3 h" },
+    { actor: "A. Zangba", action: "a validé", subject: "Convention de coopération administrative", time: "Il y a 12 min" },
+    { actor: "M. Bemba", action: "a ajouté", subject: "Note de cadrage — exercice 2026", time: "Il y a 38 min" },
+    { actor: "S. Mboli", action: "a créé", subject: "Dossier de marché public 2026", time: "Il y a 1 h" },
+    { actor: "E. Koyangbo", action: "a enregistré le retour de", subject: "Dossier de suivi budgétaire", time: "Il y a 2 h" },
+    { actor: "R. Ngbale", action: "a déplacé", subject: "Boîte B-014 · Rayonnage R03", time: "Il y a 3 h" },
   ];
-  return { folders, documents, loans, activities };
+  return {
+    folders,
+    documents,
+    loans,
+    activities,
+    subsidiaries: createSubsidiaries(orgId),
+    subsidiaryAttachments: [],
+    directoryTrace: [],
+    nominativeRecords: [],
+    nominativeAttachments: [],
+    nominativeTrace: [],
+  };
 }
 
 export const demoUsers = [
-  { name: "Sophie Dossou", initials: "SD", role: "Administratrice d'organisation", key: "organization_admin" },
-  { name: "André Adjovi", initials: "AA", role: "Responsable des archives", key: "archive_manager" },
-  { name: "Mariam Hounkpatin", initials: "MH", role: "Archiviste", key: "archivist" },
+  { name: "Sophie Zangba", initials: "SZ", role: "Administratrice d'organisation", key: "organization_admin" },
+  { name: "André Bemba", initials: "AB", role: "Responsable des archives", key: "archive_manager" },
+  { name: "Mariam Mboli", initials: "MM", role: "Archiviste", key: "archivist" },
   { name: "Éric Kiki", initials: "EK", role: "Agent de service", key: "agent" },
-  { name: "Claudine Ahouansou", initials: "CA", role: "Validatrice", key: "validator" },
-  { name: "Richard Azon", initials: "RA", role: "Auditeur", key: "auditor" },
-  { name: "Nadia Soglo", initials: "NS", role: "Lectrice", key: "reader" },
+  { name: "Claudine Sélé", initials: "CS", role: "Validatrice", key: "validator" },
+  { name: "Richard Ngbale", initials: "RN", role: "Auditeur", key: "auditor" },
+  { name: "Nadia Dombé", initials: "ND", role: "Lectrice", key: "reader" },
   { name: "Administrateur plateforme", initials: "AP", role: "Superadministrateur", key: "superadmin" },
 ];
 

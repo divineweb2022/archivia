@@ -1,5 +1,7 @@
 # Parcours de démonstration ARCHIVIA (10–15 minutes)
 
+Les organisations, filiales, adresses et données d’exemple sont situées en République centrafricaine. Les libellés de navigation restent communs à toutes les organisations; les modules métiers et les données s’adaptent à l’organisation sélectionnée.
+
 ## Préparation
 
 1. Ouvrir le site local ou son URL Vercel.
@@ -17,7 +19,10 @@
 5. **Archives physiques (1 min)** — parcourir l’inventaire fictif et les emplacements.
 6. **Prêts & retours (1 min)** — créer une demande, l’approuver et enregistrer un retour.
 7. **Recherche (1 min)** — rechercher par titre, référence, catégorie ou service.
-8. **Audit, profils, organisations et rapports (2 min)** — montrer l’activité locale, les profils fictifs, les espaces d’exemple et les indicateurs exportables en CSV.
+8. **Audit, profils, organisations et rapports (2 min)** — montrer l’activité locale, les profils fictifs et les indicateurs exportables en CSV. Dans **Organisations**, sélectionner l’organisation active, consulter ses filiales, ajouter une fiche et archiver une pièce avec sa référence et son journal de consultation.
+9. **Personnalisation** — dans **Paramètres**, choisir l’apparence Apple/Finder, Windows ou Linux, réordonner les panneaux du tableau de bord par glisser-déposer et créer/modifier/supprimer des raccourcis de menu. Ces préférences sont conservées séparément par espace dans le navigateur.
+10. **Espaces métiers** — ouvrir les espaces Santé, Mairie, Éducation ou Finances pour découvrir leurs modules de présentation. Dans l’espace Mairie, la carte foncière est une maquette interactive de parcelles.
+11. **Espace nominatif** — avec un profil administrateur d’organisation, responsable des archives ou superadministrateur, créer un dossier individuel, archiver une pièce et consulter son journal distinct.
 
 ## Réinitialisation
 
@@ -32,3 +37,6 @@
 - Les documents d’exemple sont des métadonnées fictives sans fichier binaire; les imports sont temporaires à l’onglet.
 - Les activités affichées sont un journal de démonstration local, pas une piste d’audit sécurisée.
 - Les emplacements, politiques de conservation et statistiques sont fictifs. Aucun OCR, IA, certificat de destruction ou service cloud n’est inclus.
+- Les boutons de synchronisation cloud et de recherche de mise à jour signalent que les services Archivia ne sont pas connectés; ils ne transfèrent ni ne téléchargent de données.
+- Les modules métiers et le répertoire sanitaire sont des présentations à partir de données fictives. La carte communale n’utilise ni PostGIS ni MapLibre.
+- Les pièces des filiales et de l’espace nominatif sont stockées localement dans IndexedDB, avec leurs métadonnées et traces dans le navigateur. Ce stockage n’est ni chiffré par l’application ni protégé par des permissions serveur; ne pas y mettre de données personnelles réelles. Une mise en production exige authentification, autorisations et journalisation côté serveur, chiffrement, séparation effective des données et politique de conservation validée.
