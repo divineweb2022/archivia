@@ -31,6 +31,16 @@ export type DocumentRecord = {
   confidentiality: string;
   status: "Archivé" | "En attente" | "Correction demandée";
   fileName: string;
+  physicalLocationId?: string;
+};
+
+export type PhysicalLocationRecord = {
+  id: string;
+  code: string;
+  place: string;
+  contents: number;
+  capacity: number;
+  responsible: string;
 };
 
 export type LoanRecord = {
@@ -101,6 +111,7 @@ export type DemoState = {
   nominativeRecords: NominativeRecord[];
   nominativeAttachments: ArchivedAttachment[];
   nominativeTrace: TraceRecord[];
+  physicalLocations: PhysicalLocationRecord[];
 };
 
 const centralAfricanLocation = "Bangui, République centrafricaine";
@@ -247,6 +258,7 @@ export function createDemoState(orgId: string): DemoState {
     nominativeRecords: [],
     nominativeAttachments: [],
     nominativeTrace: [],
+    physicalLocations: archiveLocations.map((location) => ({ ...location })),
   };
 }
 
@@ -261,15 +273,15 @@ export const demoUsers = [
   { name: "Administrateur plateforme", initials: "AP", role: "Superadministrateur", key: "superadmin" },
 ];
 
-export const archiveLocations = [
-  { code: "B-014", place: "Siège central · Salle A · R03 · E02", contents: 38, capacity: 60, status: "Disponible" },
-  { code: "B-021", place: "Siège central · Salle A · R03 · E03", contents: 54, capacity: 60, status: "Presque pleine" },
-  { code: "B-033", place: "Annexe administrative · Salle B · R01 · E01", contents: 21, capacity: 48, status: "Disponible" },
-  { code: "B-047", place: "Siège central · Salle A · R05 · E01", contents: 42, capacity: 60, status: "Disponible" },
-  { code: "B-052", place: "Annexe administrative · Salle C · R02 · E04", contents: 60, capacity: 60, status: "Pleine" },
-  { code: "B-066", place: "Centre de conservation · Salle A · R02 · E02", contents: 16, capacity: 48, status: "Disponible" },
-  { code: "B-073", place: "Siège central · Salle B · R04 · E03", contents: 29, capacity: 48, status: "Disponible" },
-  { code: "B-081", place: "Centre de conservation · Salle C · R01 · E02", contents: 33, capacity: 60, status: "Disponible" },
+export const archiveLocations: PhysicalLocationRecord[] = [
+  { id: "archive-box-b-014", code: "B-014", place: "Siège central · Salle A · R03 · E02", contents: 38, capacity: 60, responsible: "A. Bemba" },
+  { id: "archive-box-b-021", code: "B-021", place: "Siège central · Salle A · R03 · E03", contents: 54, capacity: 60, responsible: "M. Bemba" },
+  { id: "archive-box-b-033", code: "B-033", place: "Annexe administrative · Salle B · R01 · E01", contents: 21, capacity: 48, responsible: "A. Zangba" },
+  { id: "archive-box-b-047", code: "B-047", place: "Siège central · Salle A · R05 · E01", contents: 42, capacity: 60, responsible: "S. Mboli" },
+  { id: "archive-box-b-052", code: "B-052", place: "Annexe administrative · Salle C · R02 · E04", contents: 60, capacity: 60, responsible: "E. Koyangbo" },
+  { id: "archive-box-b-066", code: "B-066", place: "Centre de conservation · Salle A · R02 · E02", contents: 16, capacity: 48, responsible: "R. Ngbale" },
+  { id: "archive-box-b-073", code: "B-073", place: "Siège central · Salle B · R04 · E03", contents: 29, capacity: 48, responsible: "C. Sélé" },
+  { id: "archive-box-b-081", code: "B-081", place: "Centre de conservation · Salle C · R01 · E02", contents: 33, capacity: 60, responsible: "A. Zangba" },
 ];
 
 export const retentionPolicies = [

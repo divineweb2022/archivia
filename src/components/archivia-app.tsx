@@ -7,7 +7,7 @@ import {
   CircleHelp, ClipboardCheck, Clock3, Command, Database, Download, Eye, File,
   FileArchive, FileClock, FilePlus2, FileSearch, FileText, FolderClosed, FolderOpen, GripVertical,
   Gauge, HardDrive, History, LayoutDashboard, LockKeyhole, LogOut, Menu, MoreHorizontal,
-  MapPinned, PackageOpen, Plus, RefreshCw, Search, Settings2, ShieldCheck, SlidersHorizontal, Upload, Users,
+  MapPinned, PackageOpen, Plus, RefreshCw, Search, Settings2, ShieldCheck, SlidersHorizontal, Trash2, Upload, Users,
   X, XCircle,
 } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -18,11 +18,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import {
-  archiveLocations, categories, createDemoState, demoUsers, departments, DemoState,
-  ArchivedAttachment, DirectorySubsidiary, DocumentRecord, FolderRecord, NominativeRecord,
+  categories, createDemoState, demoUsers, departments, DemoState,
+  ArchivedAttachment, DirectorySubsidiary, DocumentRecord, FolderRecord, NominativeRecord, PhysicalLocationRecord,
   organizations, retentionPolicies, TraceRecord,
 } from "@/lib/demo-data";
 import { readLocalAttachment, saveLocalAttachment } from "@/lib/local-attachments";
+import { mergePdfFiles } from "@/lib/pdf";
 
 type IconType = typeof LayoutDashboard;
 type UserProfile = (typeof demoUsers)[number];
@@ -39,6 +40,8 @@ type ClientPreferences = {
   dashboardOrder: DashboardWidgetKey[];
   customMenus: CustomMenu[];
   customModules: CustomModule[];
+  customServices: string[];
+  customCategories: string[];
   theme: AppTheme;
   textScale: number;
   iconScale: number;
@@ -53,6 +56,7 @@ const formSchema = z.object({
   category: z.string().min(1),
   department: z.string().min(1),
   folderId: z.string(),
+  physicalLocationId: z.string(),
   requester: z.string().max(180),
   reason: z.string().max(240),
   due: z.string(),
@@ -63,6 +67,7 @@ const emptyFormValues: FormValues = {
   category: categories[0],
   department: departments[0],
   folderId: "",
+  physicalLocationId: "",
   requester: "",
   reason: "",
   due: "2026-11-30",
@@ -130,7 +135,7 @@ function localizedText(language: Language, french: string, english: string, arab
 
 function readClientPreferences(organizationId: string): ClientPreferences {
   const raw = window.localStorage.getItem(`archivia-demo-preferences-${organizationId}`);
-  if (!raw) return { fileTheme: "mac", dashboardOrder: defaultDashboardOrder, customMenus: [], customModules: [], theme: "light", textScale: 1.05, iconScale: 1.1, language: "fr" };
+  if (!raw) return { fileTheme: "mac", dashboardOrder: defaultDashboardOrder, customMenus: [], customModules: [], customServices: [], customCategories: [], theme: "light", textScale: 1.05, iconScale: 1.1, language: "fr" };
   const parsed = JSON.parse(raw) as Partial<ClientPreferences>;
   const fileTheme: FileTheme = parsed.fileTheme === "windows" || parsed.fileTheme === "linux" ? parsed.fileTheme : "mac";
   const theme: AppTheme = parsed.theme === "dark" || parsed.theme === "ocean" ? parsed.theme : "light";
@@ -159,11 +164,21 @@ function readClientPreferences(organizationId: string): ClientPreferences {
       && navigation.some((entry) => entry.key === item.view)
     ))
     : [];
+  const customServices = Array.isArray(parsed.customServices)
+    ? [...new Set(parsed.customServices.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 80).map((item) => item.trim()))]
+      .filter((item) => !departments.some((department) => department.toLowerCase() === item.toLowerCase()))
+    : [];
+  const customCategories = Array.isArray(parsed.customCategories)
+    ? [...new Set(parsed.customCategories.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 80).map((item) => item.trim()))]
+      .filter((item) => !categories.some((category) => category.toLowerCase() === item.toLowerCase()))
+    : [];
   return {
     fileTheme,
     dashboardOrder: [...dashboardOrder, ...defaultDashboardOrder.filter((key) => !dashboardOrder.includes(key))],
     customMenus,
     customModules,
+    customServices,
+    customCategories,
     theme,
     textScale,
     iconScale,
@@ -183,6 +198,21 @@ function readStoredData(organizationId: string): DemoState {
     throw new Error("Les données locales de démonstration sont illisibles. Réinitialisez la démonstration.");
   }
   const defaults = createDemoState(organizationId);
+  const physicalLocations = Array.isArray(parsed.physicalLocations) ? parsed.physicalLocations : defaults.physicalLocations;
+  if (physicalLocations.some((location) => (
+    !location
+    || typeof location.id !== "string"
+    || typeof location.code !== "string"
+    || typeof location.place !== "string"
+    || typeof location.responsible !== "string"
+    || !Number.isInteger(location.contents)
+    || location.contents < 0
+    || !Number.isInteger(location.capacity)
+    || location.capacity < 1
+    || location.contents > location.capacity
+  ))) {
+    throw new Error("Les emplacements physiques locaux sont illisibles. Réinitialisez la démonstration.");
+  }
   return {
     ...defaults,
     ...parsed,
@@ -192,6 +222,7 @@ function readStoredData(organizationId: string): DemoState {
     nominativeRecords: Array.isArray(parsed.nominativeRecords) ? parsed.nominativeRecords : [],
     nominativeAttachments: Array.isArray(parsed.nominativeAttachments) ? parsed.nominativeAttachments : [],
     nominativeTrace: Array.isArray(parsed.nominativeTrace) ? parsed.nominativeTrace : [],
+    physicalLocations,
   };
 }
 
@@ -238,9 +269,14 @@ export default function ArchiviaApp() {
   const [dashboardOrder, setDashboardOrder] = useState<DashboardWidgetKey[]>(defaultDashboardOrder);
   const [customMenus, setCustomMenus] = useState<CustomMenu[]>([]);
   const [customModules, setCustomModules] = useState<CustomModule[]>([]);
+  const [customServices, setCustomServices] = useState<string[]>([]);
+  const [customCategories, setCustomCategories] = useState<string[]>([]);
   const [formError, setFormError] = useState("");
   const [chosenFile, setChosenFile] = useState<File | null>(null);
+  const [isMergedPdf, setIsMergedPdf] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const availableServices = useMemo(() => [...departments, ...customServices], [customServices]);
+  const availableCategories = useMemo(() => [...categories, ...customCategories], [customCategories]);
   const [previewFiles, setPreviewFiles] = useState<Record<string, string>>({});
   const currentOrg = organizations.find((organization) => organization.id === orgId) ?? organizations[0];
   const validationSchema = useMemo(() => formSchema.superRefine((values, context) => {
@@ -273,6 +309,8 @@ export default function ArchiviaApp() {
         setDashboardOrder(preferences.dashboardOrder);
         setCustomMenus(preferences.customMenus);
         setCustomModules(preferences.customModules);
+        setCustomServices(preferences.customServices);
+        setCustomCategories(preferences.customCategories);
         setSignedIn(window.localStorage.getItem("archivia-demo-session") === "active");
         const savedProfileKey = window.localStorage.getItem("archivia-demo-profile");
         if (savedProfileKey) setSelectedProfile(demoUsers.find((profile) => profile.key === savedProfileKey) ?? demoUsers[0]);
@@ -301,12 +339,12 @@ export default function ArchiviaApp() {
     if (!ready) return;
     let timer: number | undefined;
     try {
-      window.localStorage.setItem(`archivia-demo-preferences-${orgId}`, JSON.stringify({ fileTheme, dashboardOrder, customMenus, customModules, theme, textScale, iconScale, language }));
+      window.localStorage.setItem(`archivia-demo-preferences-${orgId}`, JSON.stringify({ fileTheme, dashboardOrder, customMenus, customModules, customServices, customCategories, theme, textScale, iconScale, language }));
     } catch {
       timer = window.setTimeout(() => setToast("Le navigateur ne peut pas enregistrer les préférences de cet espace."), 0);
     }
     return () => { if (timer !== undefined) window.clearTimeout(timer); };
-  }, [customMenus, customModules, dashboardOrder, fileTheme, iconScale, language, orgId, ready, textScale, theme]);
+  }, [customCategories, customMenus, customModules, customServices, dashboardOrder, fileTheme, iconScale, language, orgId, ready, textScale, theme]);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -340,6 +378,25 @@ export default function ArchiviaApp() {
     setToast(message);
   }
 
+  function createCatalogEntry(kind: "service" | "category", entryName: string) {
+    if (!["organization_admin", "superadmin"].includes(selectedProfile.key)) {
+      notify("Seul un profil administrateur peut gérer les services et catégories.");
+      return false;
+    }
+    const value = entryName.trim();
+    const existing = kind === "service" ? availableServices : availableCategories;
+    if (existing.some((item) => item.toLowerCase() === value.toLowerCase())) {
+      notify(`Ce ${kind === "service" ? "service" : "catégorie"} existe déjà.`);
+      return false;
+    }
+    if (kind === "service") setCustomServices((current) => [...current, value]);
+    else setCustomCategories((current) => [...current, value]);
+    const label = kind === "service" ? "Service" : "Catégorie";
+    const result = kind === "service" ? "créé et ajouté" : "créée et ajoutée";
+    notify(`${label} « ${value} » ${result} aux listes.`);
+    return true;
+  }
+
   function changeOrganization(id: string) {
     try {
       setOrgId(id);
@@ -353,6 +410,8 @@ export default function ArchiviaApp() {
       setDashboardOrder(preferences.dashboardOrder);
       setCustomMenus(preferences.customMenus);
       setCustomModules(preferences.customModules);
+      setCustomServices(preferences.customServices);
+      setCustomCategories(preferences.customCategories);
       setView("dashboard");
       notify(`Espace ${organizations.find((organization) => organization.id === id)?.name ?? "organisation"} ouvert.`);
     } catch {
@@ -366,12 +425,13 @@ export default function ArchiviaApp() {
     setMobileMenu(false);
   }
 
-  function openModal(kind: ModalKind, document?: DocumentRecord) {
+  function openModal(kind: ModalKind, document?: DocumentRecord, initialFile?: File, mergedPdf = false) {
     setFormError("");
     setEditingFolderId(null);
     setEditingDocumentId(null);
-    form.reset(emptyFormValues);
-    setChosenFile(null);
+    form.reset({ ...emptyFormValues, ...(initialFile ? { title: initialFile.name.replace(/\.pdf$/i, "") } : {}) });
+    setChosenFile(initialFile ?? null);
+    setIsMergedPdf(mergedPdf);
     setSelectedDocument(document ?? null);
     setModal(kind);
   }
@@ -380,6 +440,7 @@ export default function ArchiviaApp() {
     setModal(null);
     setFormError("");
     setChosenFile(null);
+    setIsMergedPdf(false);
     setEditingFolderId(null);
     setEditingDocumentId(null);
   }
@@ -393,8 +454,9 @@ export default function ArchiviaApp() {
 
   function editDocument(document: DocumentRecord) {
     setEditingDocumentId(document.id);
-    form.reset({ ...emptyFormValues, title: document.title, category: document.category, department: document.department, folderId: document.folderId });
+    form.reset({ ...emptyFormValues, title: document.title, category: document.category, department: document.department, folderId: document.folderId, physicalLocationId: document.physicalLocationId ?? "" });
     setChosenFile(null);
+    setIsMergedPdf(false);
     setSelectedDocument(null);
     setModal("document");
   }
@@ -579,9 +641,16 @@ export default function ArchiviaApp() {
     }
     if (modal === "document") {
       const allowedTypes = ["application/pdf", "image/jpeg", "image/png", "image/tiff"];
-      if (chosenFile && (!allowedTypes.includes(chosenFile.type) || chosenFile.size > 20 * 1024 * 1024)) {
+      if (chosenFile && (!allowedTypes.includes(chosenFile.type) || (!isMergedPdf && chosenFile.size > 20 * 1024 * 1024))) {
         setFormError("Formats acceptés : PDF, JPG, PNG ou TIFF (20 Mo maximum).");
         return;
+      }
+      if (values.physicalLocationId) {
+        const locationError = getPhysicalLocationError(values.physicalLocationId, editingDocumentId ?? undefined);
+        if (locationError) {
+          setFormError(locationError);
+          return;
+        }
       }
       if (editingDocumentId) {
         const existing = data.documents.find((document) => document.id === editingDocumentId);
@@ -597,6 +666,7 @@ export default function ArchiviaApp() {
             ? {
               ...document, title: values.title.trim(), category: values.category,
               folderId: values.folderId, department: values.department,
+              physicalLocationId: values.physicalLocationId || undefined,
               fileName: chosenFile?.name ?? document.fileName,
               version: chosenFile ? `v${Number(document.version.match(/^v(\d+)/)?.[1] ?? 1) + 1}.0` : document.version,
               status: chosenFile ? "En attente" : document.status,
@@ -625,6 +695,7 @@ export default function ArchiviaApp() {
         confidentiality: "Interne",
         status: "En attente",
         fileName: chosenFile.name,
+        physicalLocationId: values.physicalLocationId || undefined,
       };
       const previewUrl = URL.createObjectURL(chosenFile);
       setPreviewFiles((current) => ({ ...current, [id]: previewUrl }));
@@ -674,6 +745,71 @@ export default function ArchiviaApp() {
     notify(status === "Retourné" ? "Retour enregistré." : status === "En circulation" ? "Sortie de l'archive enregistrée." : "Demande transmise pour validation.");
   }
 
+  function getPhysicalLocationError(locationId: string, ignoreDocumentId?: string) {
+    const location = data.physicalLocations.find((item) => item.id === locationId);
+    if (!location) return "Cet emplacement physique n’existe plus.";
+    if (ignoreDocumentId && data.documents.some((document) => document.id === ignoreDocumentId && document.physicalLocationId === locationId)) {
+      return "";
+    }
+    const assignedDocuments = data.documents.filter((document) => (
+      document.physicalLocationId === locationId && document.id !== ignoreDocumentId
+    )).length;
+    if (location.contents + assignedDocuments >= location.capacity) {
+      return `Le casier ${location.code} est plein (${location.contents + assignedDocuments}/${location.capacity}).`;
+    }
+    return "";
+  }
+
+  function createPhysicalLocation(values: Omit<PhysicalLocationRecord, "id" | "contents">) {
+    if (!["organization_admin", "archive_manager", "superadmin"].includes(selectedProfile.key)) {
+      notify("Seul un profil d’administration ou d’archivage peut gérer les casiers.");
+      return false;
+    }
+    if (!values.code.trim() || !values.place.trim() || !values.responsible.trim() || !Number.isInteger(values.capacity) || values.capacity < 1) {
+      notify("Renseignez le code, l’emplacement, le responsable et une capacité positive.");
+      return false;
+    }
+    if (data.physicalLocations.some((location) => location.code.toLowerCase() === values.code.trim().toLowerCase())) {
+      notify("Ce code de casier existe déjà dans cette organisation.");
+      return false;
+    }
+    const location: PhysicalLocationRecord = {
+      ...values,
+      id: `${orgId}-archive-box-${crypto.randomUUID()}`,
+      code: values.code.trim().toUpperCase(),
+      place: values.place.trim(),
+      responsible: values.responsible.trim(),
+      contents: 0,
+    };
+    setData((current) => ({ ...current, physicalLocations: [location, ...current.physicalLocations] }));
+    addActivity("a créé le casier physique", `${location.code} · ${location.place}`);
+    notify(`Casier ${location.code} créé et disponible pour l’archivage.`);
+    return true;
+  }
+
+  function deletePhysicalLocation(locationId: string) {
+    if (!["organization_admin", "archive_manager", "superadmin"].includes(selectedProfile.key)) {
+      notify("Seul un profil d’administration ou d’archivage peut gérer les casiers.");
+      return false;
+    }
+    const location = data.physicalLocations.find((item) => item.id === locationId);
+    if (!location) {
+      notify("Ce casier n’est plus disponible.");
+      return false;
+    }
+    if (location.contents > 0 || data.documents.some((document) => document.physicalLocationId === locationId)) {
+      notify("Impossible de supprimer un casier qui contient des dossiers ou des documents.");
+      return false;
+    }
+    setData((current) => ({
+      ...current,
+      physicalLocations: current.physicalLocations.filter((item) => item.id !== locationId),
+    }));
+    addActivity("a supprimé le casier physique", location.code);
+    notify(`Casier ${location.code} supprimé.`);
+    return true;
+  }
+
   function updateFolderStatus(folder: FolderRecord, status: FolderRecord["status"]) {
     setData((current) => ({
       ...current,
@@ -706,10 +842,10 @@ export default function ArchiviaApp() {
     const rows = view === "folders" ? filteredFolders : filteredDocuments;
     const headers = view === "folders"
       ? ["Référence", "Intitulé", "Catégorie", "Service", "Responsable", "Statut"]
-      : ["Référence", "Titre", "Catégorie", "Service", "Date", "Version", "Statut"];
+      : ["Référence", "Titre", "Catégorie", "Service", "Date", "Version", "Statut", "Casier physique"];
     const body = rows.map((row) => view === "folders"
       ? [(row as FolderRecord).reference, (row as FolderRecord).title, (row as FolderRecord).category, (row as FolderRecord).department, (row as FolderRecord).owner, (row as FolderRecord).status]
-      : [(row as DocumentRecord).reference, (row as DocumentRecord).title, (row as DocumentRecord).category, (row as DocumentRecord).department, (row as DocumentRecord).date, (row as DocumentRecord).version, (row as DocumentRecord).status]);
+      : [(row as DocumentRecord).reference, (row as DocumentRecord).title, (row as DocumentRecord).category, (row as DocumentRecord).department, (row as DocumentRecord).date, (row as DocumentRecord).version, (row as DocumentRecord).status, data.physicalLocations.find((location) => location.id === (row as DocumentRecord).physicalLocationId)?.code ?? "Numérique uniquement"]);
     const csv = [headers, ...body].map((row) => row.map((field) => `"${String(field).replaceAll('"', '""')}"`).join(";")).join("\r\n");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
@@ -883,18 +1019,23 @@ export default function ArchiviaApp() {
             data={data} folders={data.folders} archived={archivedDocuments.length}
             pending={pendingDocuments} openLoans={openLoans.length}
             organization={currentOrg} fileTheme={fileTheme} order={dashboardOrder}
-            customModules={customModules} language={language}
+            customModules={customModules} language={language} services={availableServices} categories={availableCategories}
             onOrderChange={setDashboardOrder} onNavigate={switchView} onDocument={openModal} onFolder={openFolderDetails}
             onMoveDocument={moveDocumentToFolder}
           />}
-          {view === "folders" && <FoldersPage folders={filteredFolders} documents={data.documents} theme={fileTheme} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} onDetails={openFolderDetails} onDocument={(document) => openModal("details", document)} onMoveDocument={moveDocumentToFolder} />}
-          {view === "documents" && <DocumentsPage documents={filteredDocuments} folders={data.folders} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} onDetails={(document) => { setSelectedDocument(document); setModal("details"); }} />}
-          {view === "search" && <SearchPage query={query} setQuery={setQuery} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} documents={filteredDocuments} folders={filteredFolders} onOpenDocument={(document) => openModal("details", document)} onOpenFolder={(folder) => { setSelectedDocument(null); form.reset({ ...emptyFormValues, title: folder.title, category: folder.category, department: folder.department, folderId: folder.id }); setModal("details"); }} />}
-          {view === "physical" && <PhysicalPage loans={data.loans} onNavigate={switchView} />}
+          {view === "folders" && <FoldersPage folders={filteredFolders} documents={data.documents} theme={fileTheme} services={availableServices} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} onDetails={openFolderDetails} onDocument={(document) => openModal("details", document)} onMoveDocument={moveDocumentToFolder} />}
+          {view === "documents" && <DocumentsPage documents={filteredDocuments} folders={data.folders} services={availableServices} physicalLocations={data.physicalLocations} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} onDetails={(document) => { setSelectedDocument(document); setModal("details"); }} />}
+          {view === "search" && <SearchPage query={query} setQuery={setQuery} department={departmentFilter} setDepartment={setDepartmentFilter} status={statusFilter} setStatus={setStatusFilter} documents={filteredDocuments} folders={filteredFolders} services={availableServices} onOpenDocument={(document) => openModal("details", document)} onOpenFolder={(folder) => { setSelectedDocument(null); form.reset({ ...emptyFormValues, title: folder.title, category: folder.category, department: folder.department, folderId: folder.id }); setModal("details"); }} />}
+          {view === "physical" && <PhysicalPage
+            loans={data.loans} locations={data.physicalLocations} documents={data.documents}
+            canManage={["organization_admin", "archive_manager", "superadmin"].includes(selectedProfile.key)}
+            onCreateLocation={createPhysicalLocation} onDeleteLocation={deletePhysicalLocation}
+            onDocument={(document) => openModal("details", document)}
+          />}
           {view === "loans" && <LoansPage loans={data.loans} folders={data.folders} onUpdate={updateLoan} />}
           {view === "workflows" && <WorkflowPage pending={pendingDocuments} archived={archivedDocuments} corrections={data.documents.filter((document) => document.status === "Correction demandée")} folders={data.folders} onDecide={decideDocument} onOpen={(document) => openModal("details", document)} />}
-          {view === "scan" && <ScanningPage onImport={() => openModal("document")} />}
-          {view === "users" && <UsersPage onProfile={(profile) => { setSelectedProfile(profile); window.localStorage.setItem("archivia-demo-profile", profile.key); notify(`Profil de démonstration : ${profile.role}.`); }} />}
+          {view === "scan" && <ScanningPage onImport={(file, mergedPdf) => openModal("document", undefined, file, mergedPdf)} />}
+          {view === "users" && <UsersPage services={availableServices} onProfile={(profile) => { setSelectedProfile(profile); window.localStorage.setItem("archivia-demo-profile", profile.key); notify(`Profil de démonstration : ${profile.role}.`); }} />}
           {view === "organizations" && <OrganizationsPage
             activeOrg={currentOrg} activeId={orgId} data={data}
             onSwitch={changeOrganization} onCreate={createDirectorySubsidiary}
@@ -903,13 +1044,17 @@ export default function ArchiviaApp() {
           />}
           {view === "retention" && <RetentionPage />}
           {view === "audit" && <AuditPage activities={data.activities} />}
-          {view === "reports" && <ReportsPage data={data} />}
+          {view === "reports" && <ReportsPage data={data} categories={availableCategories} />}
           {view === "settings" && <SettingsPage
             org={currentOrg} fileTheme={fileTheme} onFileThemeChange={setFileTheme}
             theme={theme} onThemeChange={setTheme} textScale={textScale} onTextScaleChange={setTextScale}
             iconScale={iconScale} onIconScaleChange={setIconScale} language={language} onLanguageChange={setLanguage}
             customMenus={customMenus} onCustomMenusChange={setCustomMenus}
             customModules={customModules} onCustomModulesChange={setCustomModules}
+            customServices={customServices} customCategories={customCategories}
+            canManageCatalog={["organization_admin", "superadmin"].includes(selectedProfile.key)}
+            onCreateService={(name) => createCatalogEntry("service", name)}
+            onCreateCategory={(name) => createCatalogEntry("category", name)}
             modules={activeNavigation}
             onResetDashboardOrder={() => setDashboardOrder(defaultDashboardOrder)}
             onSync={() => notify("Aucun espace cloud Archivia n’est connecté à cette démonstration locale.")}
@@ -917,7 +1062,7 @@ export default function ArchiviaApp() {
           />}
           {view === "nominative" && <NominativeSpacePage
             allowed={["organization_admin", "archive_manager", "superadmin"].includes(selectedProfile.key)}
-            records={data.nominativeRecords} attachments={data.nominativeAttachments} trace={data.nominativeTrace}
+            records={data.nominativeRecords} attachments={data.nominativeAttachments} trace={data.nominativeTrace} services={availableServices}
             onCreate={createNominativeRecord} onArchive={archiveNominativeAttachment}
             onOpen={(attachment) => openArchivedAttachment("nominative", attachment)}
           />}
@@ -926,23 +1071,28 @@ export default function ArchiviaApp() {
       </div>
 
       {modal && modal !== "role" && <Modal title={modal === "folder" ? editingFolderId ? "Modifier un dossier" : "Créer un dossier" : modal === "document" ? editingDocumentId ? "Modifier un document" : "Importer un document" : modal === "loan" ? "Nouvelle demande de prêt" : "Détail de l’enregistrement"} subtitle={modal === "details" ? selectedDocument ? selectedDocument.reference : formValues.folderId ?? "" : "Les changements sont enregistrés dans ce navigateur."} onClose={closeModal}>
-        {modal === "details" && selectedDocument ? <DocumentDetail document={selectedDocument} folder={folderFor(selectedDocument.folderId)} fileUrl={previewFiles[selectedDocument.id]} onEdit={editDocument} onDecide={decideDocument} /> :
+        {modal === "details" && selectedDocument ? <DocumentDetail document={selectedDocument} folder={folderFor(selectedDocument.folderId)} physicalLocations={data.physicalLocations} fileUrl={previewFiles[selectedDocument.id]} onEdit={editDocument} onDecide={decideDocument} /> :
           modal === "details" ? <FolderDetail folder={data.folders.find((folder) => folder.id === formValues.folderId)} documents={data.documents.filter((document) => document.folderId === formValues.folderId)} onDocument={(document) => openModal("details", document)} onEdit={editFolder} onToggleStatus={updateFolderStatus} /> :
             <form className="modal-form" onSubmit={form.handleSubmit(onCreate)}>
               {modal === "folder" && <>
                 <label>Intitulé du dossier<input {...form.register("title")} autoFocus maxLength={240} placeholder="Ex. Marché de fournitures — exercice 2026" value={formValues.title} onChange={(event) => form.setValue("title", event.target.value, { shouldValidate: true })} /></label>
-                <div className="form-grid"><label>Catégorie<select {...form.register("category")} value={formValues.category} onChange={(event) => form.setValue("category", event.target.value, { shouldValidate: true })}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label><label>Service responsable<select {...form.register("department")} value={formValues.department} onChange={(event) => form.setValue("department", event.target.value, { shouldValidate: true })}>{departments.map((department) => <option key={department}>{department}</option>)}</select></label></div>
+                <div className="form-grid"><label>Catégorie<select {...form.register("category")} value={formValues.category} onChange={(event) => form.setValue("category", event.target.value, { shouldValidate: true })}>{availableCategories.map((category) => <option key={category}>{category}</option>)}</select></label><label>Service responsable<select {...form.register("department")} value={formValues.department} onChange={(event) => form.setValue("department", event.target.value, { shouldValidate: true })}>{availableServices.map((department) => <option key={department}>{department}</option>)}</select></label></div>
                 <div className="form-hint"><ShieldCheck size={15} />{editingFolderId ? "Référence conservée · modification locale des métadonnées." : "Référence générée automatiquement · Confidentialité : Interne"}</div>
               </>}
               {modal === "document" && <>
                 <label>Titre du document<input {...form.register("title")} autoFocus maxLength={240} placeholder="Ex. Rapport de suivi du projet" value={formValues.title} onChange={(event) => form.setValue("title", event.target.value, { shouldValidate: true })} /></label>
-                <div className="form-grid"><label>Catégorie<select {...form.register("category")} value={formValues.category} onChange={(event) => form.setValue("category", event.target.value, { shouldValidate: true })}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label><label>Dossier associé<select {...form.register("folderId")} value={formValues.folderId} onChange={(event) => form.setValue("folderId", event.target.value, { shouldValidate: true })}><option value="">Aucun dossier</option>{data.folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.reference} · {folder.title}</option>)}</select></label></div>
-                <label className="upload-field"><input ref={fileInputRef} type="file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,application/pdf,image/jpeg,image/png,image/tiff" onChange={(event) => setChosenFile(event.target.files?.[0] ?? null)} /><span className="upload-placeholder"><Upload size={20} /><strong>{chosenFile ? chosenFile.name : editingDocumentId ? "Ajouter une nouvelle version (facultatif)" : "Choisir un fichier à importer"}</strong><small>PDF, JPEG, PNG ou TIFF · 20 Mo maximum</small></span></label>
-                <div className="form-hint"><LockKeyhole size={15} />{editingDocumentId ? "Le fichier est temporaire au navigateur. Une nouvelle version repasse en validation." : "Le fichier est temporaire dans le navigateur et disponible uniquement pour cette session."}</div>
+                <div className="form-grid"><label>Catégorie<select {...form.register("category")} value={formValues.category} onChange={(event) => form.setValue("category", event.target.value, { shouldValidate: true })}>{availableCategories.map((category) => <option key={category}>{category}</option>)}</select></label><label>Dossier associé<select {...form.register("folderId")} value={formValues.folderId} onChange={(event) => form.setValue("folderId", event.target.value, { shouldValidate: true })}><option value="">Aucun dossier</option>{data.folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.reference} · {folder.title}</option>)}</select></label></div>
+                <label>Emplacement physique (facultatif)<select {...form.register("physicalLocationId")} value={formValues.physicalLocationId} onChange={(event) => form.setValue("physicalLocationId", event.target.value, { shouldValidate: true })}><option value="">Numérique uniquement · aucun casier</option>{data.physicalLocations.map((location) => {
+                  const occupied = location.contents + data.documents.filter((document) => document.physicalLocationId === location.id && document.id !== editingDocumentId).length;
+                  const full = occupied >= location.capacity && formValues.physicalLocationId !== location.id;
+                  return <option key={location.id} value={location.id} disabled={full}>{location.code} · {location.place} · {occupied}/{location.capacity}{full ? " · Complet" : ""}</option>;
+                })}</select></label>
+                <label className="upload-field"><input ref={fileInputRef} type="file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,application/pdf,image/jpeg,image/png,image/tiff" onChange={(event) => { setChosenFile(event.target.files?.[0] ?? null); setIsMergedPdf(false); }} /><span className="upload-placeholder"><span className="upload-select-button button-secondary"><Upload size={15} />{chosenFile ? "Changer le fichier" : "Choisir un fichier"}</span><small>{chosenFile ? chosenFile.name : editingDocumentId ? "Ajouter une nouvelle version (facultatif)" : "PDF, JPEG, PNG ou TIFF · 20 Mo maximum"}</small></span></label>
+                <div className="form-hint"><LockKeyhole size={15} />{isMergedPdf ? "PDF fusionné localement. La limite de 20 Mo s’applique à chaque fichier source, pas au document final." : editingDocumentId ? "Le fichier est temporaire au navigateur. Une nouvelle version repasse en validation." : "Le fichier est temporaire dans le navigateur et disponible uniquement pour cette session."}</div>
               </>}
               {modal === "loan" && <>
                 <label>Dossier à emprunter<select {...form.register("folderId")} value={formValues.folderId} onChange={(event) => form.setValue("folderId", event.target.value, { shouldValidate: true })}><option value="">Sélectionner un dossier</option>{data.folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.reference} · {folder.title}</option>)}</select></label>
-                <div className="form-grid"><label>Demandeur<input {...form.register("requester")} placeholder="Nom et prénom" value={formValues.requester} onChange={(event) => form.setValue("requester", event.target.value, { shouldValidate: true })} /></label><label>Service<select {...form.register("department")} value={formValues.department} onChange={(event) => form.setValue("department", event.target.value, { shouldValidate: true })}>{departments.map((department) => <option key={department}>{department}</option>)}</select></label></div>
+                <div className="form-grid"><label>Demandeur<input {...form.register("requester")} placeholder="Nom et prénom" value={formValues.requester} onChange={(event) => form.setValue("requester", event.target.value, { shouldValidate: true })} /></label><label>Service<select {...form.register("department")} value={formValues.department} onChange={(event) => form.setValue("department", event.target.value, { shouldValidate: true })}>{availableServices.map((department) => <option key={department}>{department}</option>)}</select></label></div>
                 <label>Motif de la demande<input {...form.register("reason")} placeholder="Consultation, instruction d’un dossier…" value={formValues.reason} onChange={(event) => form.setValue("reason", event.target.value, { shouldValidate: true })} /></label>
                 <label>Date de retour prévue<input {...form.register("due")} type="date" value={formValues.due} onChange={(event) => form.setValue("due", event.target.value, { shouldValidate: true })} /></label>
               </>}
@@ -958,10 +1108,10 @@ export default function ArchiviaApp() {
   );
 }
 
-function Dashboard({ data, folders, archived, pending, openLoans, organization, fileTheme, order, customModules, language, onOrderChange, onNavigate, onDocument, onFolder, onMoveDocument }: {
+function Dashboard({ data, folders, archived, pending, openLoans, organization, fileTheme, order, customModules, language, services, categories: categoryOptions, onOrderChange, onNavigate, onDocument, onFolder, onMoveDocument }: {
   data: DemoState; folders: FolderRecord[]; archived: number; pending: DocumentRecord[]; openLoans: number;
   organization: (typeof organizations)[number]; fileTheme: FileTheme; order: DashboardWidgetKey[];
-  customModules: CustomModule[]; language: Language;
+  customModules: CustomModule[]; language: Language; services: string[]; categories: string[];
   onOrderChange: (order: DashboardWidgetKey[]) => void;
   onNavigate: (view: ViewKey) => void; onDocument: (kind: ModalKind, document?: DocumentRecord) => void;
   onFolder: (folder: FolderRecord) => void;
@@ -980,8 +1130,11 @@ function Dashboard({ data, folders, archived, pending, openLoans, organization, 
     }).length;
     return { month: month.replace(".", ""), count };
   });
-  const categoryData = categories.map((category) => ({ name: category, total: data.documents.filter((document) => document.category === category).length })).filter((item) => item.total).slice(0, 6);
-  const departmentData = departments.slice(0, 6).map((department) => ({ name: department.replace("Direction ", "Dir. ").replace("générale", "gén."), count: data.folders.filter((folder) => folder.department === department).length }));
+  const categoryData = categoryOptions.map((category) => ({ name: category, total: data.documents.filter((document) => document.category === category).length })).filter((item) => item.total).slice(0, 6);
+  const departmentData = services.slice(0, 6).map((department) => ({ name: department.replace("Direction ", "Dir. ").replace("générale", "gén."), count: data.folders.filter((folder) => folder.department === department).length }));
+  const physicalRecordCount = data.physicalLocations.reduce((sum, location) => (
+    sum + location.contents + data.documents.filter((document) => document.physicalLocationId === location.id).length
+  ), 0);
   const tasks = [
     { title: "Valider les nouveaux documents", count: pending.length, icon: ClipboardCheck, view: "workflows" as ViewKey, tone: "blue" },
     { title: "Demandes de prêt à examiner", count: data.loans.filter((loan) => loan.status === "En attente").length, icon: ArrowLeftRight, view: "loans" as ViewKey, tone: "amber" },
@@ -1023,7 +1176,7 @@ function Dashboard({ data, folders, archived, pending, openLoans, organization, 
       <StatCard title="Dossiers" value={formatNumber(folders.length)} note="Données de démonstration" icon={FolderClosed} tone="icon-blue" action={() => onNavigate("folders")} />
       <StatCard title="Documents indexés" value={formatNumber(data.documents.length)} note={`${archived} archivés définitivement`} icon={FileText} tone="icon-slate" action={() => onNavigate("documents")} />
       <StatCard title="À traiter" value={String(pending.length + data.loans.filter((loan) => loan.status === "En attente").length).padStart(2, "0")} note={`${pending.length} documents · ${data.loans.filter((loan) => loan.status === "En attente").length} prêts`} icon={FileClock} tone="icon-amber" action={() => onNavigate("workflows")} />
-      <StatCard title="Dossiers physiques" value={formatNumber(archiveLocations.reduce((sum, location) => sum + location.contents, 0))} note="8 emplacements fictifs suivis" icon={Boxes} tone="icon-green" action={() => onNavigate("physical")} />
+      <StatCard title="Dossiers physiques" value={formatNumber(physicalRecordCount)} note={`${data.physicalLocations.length} casier(s) · documents liés inclus`} icon={Boxes} tone="icon-green" action={() => onNavigate("physical")} />
     </div>
     <InstitutionModulesPanel organization={organization} data={data} pendingCount={pending.length} onNavigate={onNavigate} />
     {customModules.length > 0 && <CustomModulesPanel modules={customModules} onNavigate={onNavigate} language={language} />}
@@ -1195,11 +1348,12 @@ function InstitutionModulesPanel({ organization, data, pendingCount, onNavigate 
   </section>;
 }
 
-function NominativeSpacePage({ allowed, records, attachments, trace, onCreate, onArchive, onOpen }: {
+function NominativeSpacePage({ allowed, records, attachments, trace, services, onCreate, onArchive, onOpen }: {
   allowed: boolean;
   records: NominativeRecord[];
   attachments: ArchivedAttachment[];
   trace: TraceRecord[];
+  services: string[];
   onCreate: (record: Omit<NominativeRecord, "id" | "reference" | "createdAt" | "createdBy">) => void;
   onArchive: (recordId: string, title: string, file: File) => Promise<void>;
   onOpen: (attachment: ArchivedAttachment) => Promise<Blob | null>;
@@ -1239,7 +1393,7 @@ function NominativeSpacePage({ allowed, records, attachments, trace, onCreate, o
       <div className="panel-heading"><div><h3>Créer un dossier nominatif</h3><p>Collectez uniquement les informations nécessaires au classement.</p></div><span className="status-pill status-amber"><LockKeyhole size={12} /> Accès restreint en démo</span></div>
       <form className="nominative-create-form" onSubmit={createRecord}>
         <label>Nom du dossier / agent<input name="personName" required maxLength={120} placeholder="Nom fictif ou référence interne" /></label>
-        <label>Service responsable<select name="service" required defaultValue=""><option value="" disabled>Sélectionner un service</option>{departments.map((department) => <option key={department}>{department}</option>)}</select></label>
+        <label>Service responsable<select name="service" required defaultValue=""><option value="" disabled>Sélectionner un service</option>{services.map((department) => <option key={department}>{department}</option>)}</select></label>
         <label>Type de dossier<select name="recordType" defaultValue="Dossier administratif"><option>Dossier administratif</option><option>Personnel médical</option><option>État civil nominatif</option><option>Contrat et affectation</option><option>Autre dossier confidentiel</option></select></label>
         <button className="button-primary" type="submit"><Plus size={15} />Créer le dossier</button>
       </form>
@@ -1279,15 +1433,16 @@ function NominativeSpacePage({ allowed, records, attachments, trace, onCreate, o
   </div>;
 }
 
-function FilterBar({ query, department, setDepartment, status, setStatus }: {
-  query?: string; department: string; setDepartment: (value: string) => void; status: string; setStatus: (value: string) => void;
+function FilterBar({ query, department, setDepartment, status, setStatus, services }: {
+  query?: string; department: string; setDepartment: (value: string) => void; status: string; setStatus: (value: string) => void; services: string[];
 }) {
-  return <div className="filter-bar"><div className="filter-search"><Search size={15} /><span>{query ? `Filtre actif : « ${query} »` : "Rechercher dans les résultats"}</span></div><label><SlidersHorizontal size={14} /><select value={department} onChange={(event) => setDepartment(event.target.value)}><option>Tous les services</option>{departments.map((departmentName) => <option key={departmentName}>{departmentName}</option>)}</select></label><label><span>Statut</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option>Tous les statuts</option><option>Ouvert</option><option>Clôturé</option><option>Archivé</option><option>En attente</option><option>Correction demandée</option></select></label></div>;
+  return <div className="filter-bar"><div className="filter-search"><Search size={15} /><span>{query ? `Filtre actif : « ${query} »` : "Rechercher dans les résultats"}</span></div><label><SlidersHorizontal size={14} /><select value={department} onChange={(event) => setDepartment(event.target.value)}><option>Tous les services</option>{services.map((departmentName) => <option key={departmentName}>{departmentName}</option>)}</select></label><label><span>Statut</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option>Tous les statuts</option><option>Ouvert</option><option>Clôturé</option><option>Archivé</option><option>En attente</option><option>Correction demandée</option></select></label></div>;
 }
 
-function FoldersPage({ folders, documents, theme, department, setDepartment, status, setStatus, onDetails, onDocument, onMoveDocument }: {
+function FoldersPage({ folders, documents, theme, department, setDepartment, status, setStatus, services, onDetails, onDocument, onMoveDocument }: {
   folders: FolderRecord[]; documents: DocumentRecord[]; theme: FileTheme;
   department: string; setDepartment: (value: string) => void; status: string; setStatus: (value: string) => void;
+  services: string[];
   onDetails: (folder: FolderRecord) => void; onDocument: (document: DocumentRecord) => void;
   onMoveDocument: (documentId: string, folder: FolderRecord) => void;
 }) {
@@ -1304,7 +1459,7 @@ function FoldersPage({ folders, documents, theme, department, setDepartment, sta
         <span className="file-view-label">{theme === "mac" ? "Finder" : theme === "windows" ? "Explorateur de fichiers" : "Fichiers"}</span>
       </div>
       <div className="file-explorer-heading"><div><h3>{selectedFolder?.title ?? "Dossiers et fichiers"}</h3><p>{selectedFolder ? `${selectedFolder.reference} · ${selectedFolder.department} · cliquez sur un fichier pour le lire` : "Ouvrez un dossier pour consulter ses fichiers, ou déposez un fichier dessus pour le classer."}</p></div><span className="file-item-count">{selectedFolder ? `${folderDocuments.length} fichiers` : `${folders.length} dossiers`}</span></div>
-      {!selectedFolder && <FilterBar department={department} setDepartment={setDepartment} status={status} setStatus={setStatus} />}
+      {!selectedFolder && <FilterBar department={department} setDepartment={setDepartment} status={status} setStatus={setStatus} services={services} />}
       <div className="file-explorer-grid folder-explorer-grid">
         {!selectedFolder && folders.map((folder) => <button
           className={`desktop-item folder-item ${dropTarget === folder.id ? "drop-target" : ""}`}
@@ -1337,8 +1492,9 @@ function FoldersPage({ folders, documents, theme, department, setDepartment, sta
   </>;
 }
 
-function DocumentsPage({ documents, folders, department, setDepartment, status, setStatus, onDetails }: {
+function DocumentsPage({ documents, folders, department, setDepartment, status, setStatus, services, physicalLocations, onDetails }: {
   documents: DocumentRecord[]; folders: FolderRecord[]; department: string; setDepartment: (value: string) => void; status: string; setStatus: (value: string) => void;
+  services: string[]; physicalLocations: PhysicalLocationRecord[];
   onDetails: (document: DocumentRecord) => void;
 }) {
   const [page, setPage] = useState(1);
@@ -1349,21 +1505,22 @@ function DocumentsPage({ documents, folders, department, setDepartment, status, 
   const waiting = documents.filter((document) => document.status === "En attente").length;
   return <>
     <div className="list-summary"><div className="summary-count"><strong>{documents.length}</strong><span>documents</span></div><span className="summary-separator" /><span className="summary-muted">{waiting} en attente de traitement · {folders.length} dossiers liés</span></div>
-    <section className="panel data-panel"><FilterBar department={department} setDepartment={setDepartment} status={status} setStatus={setStatus} /><div className="table-scroll"><table><thead><tr><th>Document</th><th>Catégorie</th><th>Dossier associé</th><th>Date / Version</th><th>Confidentialité</th><th>Statut</th><th /></tr></thead><tbody>
-      {pageRows.map((document) => <tr key={document.id}><td><button className="table-main-cell document-cell" onClick={() => onDetails(document)} type="button"><span className="file-icon pdf"><FileText size={16} /></span><span><strong>{document.title}</strong><small>{document.reference}</small></span></button></td><td>{document.category}</td><td><span className="folder-link">{folders.find((folder) => folder.id === document.folderId)?.title ?? "Document non classé"}</span></td><td>{document.date}<small className="cell-subline">{document.version}</small></td><td><span className={`confidentiality ${document.confidentiality === "Confidentiel" ? "confidential" : ""}`}><LockKeyhole size={12} />{document.confidentiality}</span></td><td><span className={`status-pill ${document.status === "Archivé" ? "status-green" : document.status === "En attente" ? "status-amber" : "status-red"}`}>{document.status}</span></td><td><button className="row-action" onClick={() => onDetails(document)} aria-label={`Consulter ${document.title}`} type="button"><Eye size={16} /></button></td></tr>)}
-      {!documents.length && <tr><td className="empty-row" colSpan={7}>Aucun document ne correspond à ces critères.</td></tr>}
+    <section className="panel data-panel"><FilterBar department={department} setDepartment={setDepartment} status={status} setStatus={setStatus} services={services} /><div className="table-scroll"><table><thead><tr><th>Document</th><th>Catégorie</th><th>Dossier associé</th><th>Date / Version</th><th>Emplacement physique</th><th>Confidentialité</th><th>Statut</th><th /></tr></thead><tbody>
+      {pageRows.map((document) => <tr key={document.id}><td><button className="table-main-cell document-cell" onClick={() => onDetails(document)} type="button"><span className="file-icon pdf"><FileText size={16} /></span><span><strong>{document.title}</strong><small>{document.reference}</small></span></button></td><td>{document.category}</td><td><span className="folder-link">{folders.find((folder) => folder.id === document.folderId)?.title ?? "Document non classé"}</span></td><td>{document.date}<small className="cell-subline">{document.version}</small></td><td>{physicalLocations.find((location) => location.id === document.physicalLocationId)?.code ?? <span className="cell-subline">Numérique uniquement</span>}</td><td><span className={`confidentiality ${document.confidentiality === "Confidentiel" ? "confidential" : ""}`}><LockKeyhole size={12} />{document.confidentiality}</span></td><td><span className={`status-pill ${document.status === "Archivé" ? "status-green" : document.status === "En attente" ? "status-amber" : "status-red"}`}>{document.status}</span></td><td><button className="row-action" onClick={() => onDetails(document)} aria-label={`Consulter ${document.title}`} type="button"><Eye size={16} /></button></td></tr>)}
+      {!documents.length && <tr><td className="empty-row" colSpan={8}>Aucun document ne correspond à ces critères.</td></tr>}
     </tbody></table></div><div className="table-footer"><span>{documents.length ? `Affichage de ${(currentPage - 1) * pageSize + 1} à ${Math.min(currentPage * pageSize, documents.length)} sur ${documents.length}` : "Aucun document"}</span><div><button onClick={() => setPage(currentPage - 1)} disabled={currentPage === 1} aria-label="Page précédente" type="button"><ChevronLeft size={15} /></button><span>{currentPage} / {pageCount}</span><button onClick={() => setPage(currentPage + 1)} disabled={currentPage === pageCount} aria-label="Page suivante" type="button"><ChevronRight size={15} /></button></div></div></section>
     {waiting > 0 && <div className="inline-notice"><ClipboardCheck size={17} /><span><strong>{waiting} document(s)</strong> attendent une décision de validation.</span><span>Accédez au centre depuis le menu latéral.</span></div>}
   </>;
 }
 
-function SearchPage({ query, setQuery, department, setDepartment, status, setStatus, documents, folders, onOpenDocument, onOpenFolder }: {
+function SearchPage({ query, setQuery, department, setDepartment, status, setStatus, documents, folders, services, onOpenDocument, onOpenFolder }: {
   query: string; setQuery: (value: string) => void; department: string; setDepartment: (value: string) => void; status: string; setStatus: (value: string) => void; documents: DocumentRecord[]; folders: FolderRecord[];
+  services: string[];
   onOpenDocument: (document: DocumentRecord) => void; onOpenFolder: (folder: FolderRecord) => void;
 }) {
   return <div className="search-page">
     <section className="search-hero panel"><div className="search-hero-icon"><FileSearch size={23} /></div><h3>Interrogez votre fonds documentaire</h3><p>La recherche est exécutée localement dans les dossiers et métadonnées de cet espace de démonstration.</p><div className="search-large"><Search size={19} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Référence, titre, catégorie, service…" /><kbd>↵</kbd></div><div className="search-suggestions"><span>Suggestions :</span>{["marché", "budget", "convention", "trésor"].map((item) => <button key={item} onClick={() => setQuery(item)} type="button">{item}</button>)}</div></section>
-    <div className="search-filter-bar"><FilterBar query={query} department={department} setDepartment={setDepartment} status={status} setStatus={setStatus} /></div>
+    <div className="search-filter-bar"><FilterBar query={query} department={department} setDepartment={setDepartment} status={status} setStatus={setStatus} services={services} /></div>
     {query && <div className="search-results"><div className="results-heading"><h3>Résultats de recherche</h3><span>{documents.length + folders.length} résultat(s) dans les données locales</span></div>
       {documents.length > 0 && <section className="panel search-result-panel"><div className="result-group-title"><FileText size={16} />Documents <span>{documents.length}</span></div>{documents.slice(0, 12).map((document) => <button className="search-result-row" onClick={() => onOpenDocument(document)} key={document.id} type="button"><span className="file-icon pdf"><FileText size={15} /></span><span><strong>{document.title}</strong><small>{document.reference} · {document.category} · {document.department}</small></span><span className={`status-pill ${document.status === "Archivé" ? "status-green" : "status-amber"}`}>{document.status}</span><ChevronRight size={16} /></button>)}</section>}
       {folders.length > 0 && <section className="panel search-result-panel"><div className="result-group-title"><FolderOpen size={16} />Dossiers <span>{folders.length}</span></div>{folders.slice(0, 10).map((folder) => <button className="search-result-row" onClick={() => onOpenFolder(folder)} key={folder.id} type="button"><span className="folder-search-icon"><FolderOpen size={16} /></span><span><strong>{folder.title}</strong><small>{folder.reference} · {folder.category} · {folder.department}</small></span><span className="status-pill status-blue">{folder.status}</span><ChevronRight size={16} /></button>)}</section>}
@@ -1373,17 +1530,46 @@ function SearchPage({ query, setQuery, department, setDepartment, status, setSta
   </div>;
 }
 
-function PhysicalPage({ loans, onNavigate }: { loans: DemoState["loans"]; onNavigate: (view: ViewKey) => void }) {
-  const [activeLocation, setActiveLocation] = useState(archiveLocations[0]);
+function PhysicalPage({ loans, locations, documents, canManage, onCreateLocation, onDeleteLocation, onDocument }: {
+  loans: DemoState["loans"]; locations: PhysicalLocationRecord[]; documents: DocumentRecord[]; canManage: boolean;
+  onCreateLocation: (values: Omit<PhysicalLocationRecord, "id" | "contents">) => boolean;
+  onDeleteLocation: (locationId: string) => boolean;
+  onDocument: (document: DocumentRecord) => void;
+}) {
+  const [activeLocationId, setActiveLocationId] = useState("");
   const [locationQuery, setLocationQuery] = useState("");
-  const shown = archiveLocations.filter((location) => `${location.code} ${location.place}`.toLowerCase().includes(locationQuery.toLowerCase()));
-  const occupiedCapacity = archiveLocations.reduce((sum, location) => sum + location.contents, 0);
-  const totalCapacity = archiveLocations.reduce((sum, location) => sum + location.capacity, 0);
+  const [newLocation, setNewLocation] = useState({ code: "", place: "", responsible: "", capacity: "" });
+  const shown = locations.filter((location) => `${location.code} ${location.place} ${location.responsible}`.toLowerCase().includes(locationQuery.toLowerCase()));
+  const activeLocation = locations.find((location) => location.id === activeLocationId) ?? shown[0] ?? locations[0];
+  const linkedDocuments = activeLocation ? documents.filter((document) => document.physicalLocationId === activeLocation.id) : [];
+  const occupiedFor = (location: PhysicalLocationRecord) => location.contents + documents.filter((document) => document.physicalLocationId === location.id).length;
+  const occupiedCapacity = locations.reduce((sum, location) => sum + occupiedFor(location), 0);
+  const totalCapacity = locations.reduce((sum, location) => sum + location.capacity, 0);
   const activeLoans = loans.filter((loan) => loan.status === "En circulation" || loan.status === "En retard").length;
+  function submitLocation(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const created = onCreateLocation({ ...newLocation, capacity: Number(newLocation.capacity) });
+    if (created) {
+      setActiveLocationId("");
+      setNewLocation({ code: "", place: "", responsible: "", capacity: "" });
+    }
+  }
   return <>
-    <div className="physical-metrics"><div className="physical-metric"><span className="metric-square navy"><Archive size={17} /></span><span><strong>{archiveLocations.length}</strong><small>emplacements</small></span></div><div className="physical-metric"><span className="metric-square green"><Boxes size={17} /></span><span><strong>{occupiedCapacity}</strong><small>dossiers inventoriés</small></span></div><div className="physical-metric"><span className="metric-square amber"><ArrowLeftRight size={17} /></span><span><strong>{activeLoans}</strong><small>prêts actifs</small></span></div><div className="physical-metric"><span className="metric-square slate"><HardDrive size={17} /></span><span><strong>{Math.round(occupiedCapacity / totalCapacity * 100)} %</strong><small>capacité occupée</small></span></div></div>
-    <div className="physical-layout"><section className="panel location-panel"><div className="panel-heading"><div><h3>Inventaire des emplacements</h3><p>SIÈGE CENTRAL <ChevronRight size={12} /> ARCHIVES CENTRALES</p></div><button className="more-button" aria-label="Options d'inventaire" onClick={() => onNavigate("reports")} type="button"><MoreHorizontal size={19} /></button></div><label className="location-search"><Search size={15} /><input value={locationQuery} onChange={(event) => setLocationQuery(event.target.value)} placeholder="Rechercher une boîte ou un rayon…" /></label><div className="location-list">{shown.map((location) => <button className={`location-row ${activeLocation.code === location.code ? "selected" : ""}`} key={location.code} onClick={() => setActiveLocation(location)} type="button"><span className="box-symbol"><PackageOpen size={17} /></span><span className="location-row-copy"><strong>Boîte {location.code}</strong><small>{location.place}</small></span><span className="location-capacity"><span><i style={{ width: `${Math.min(location.contents / location.capacity * 100, 100)}%` }} /></span><small>{location.contents} / {location.capacity}</small></span><ChevronRight size={15} /></button>)}{!shown.length && <div className="empty-row">Aucun emplacement trouvé.</div>}</div><div className="location-note"><LockKeyhole size={14} />Les emplacements présentés sont des données de démonstration.</div></section>
-      <section className="panel location-detail"><div className="location-map-header"><div><div className="eyebrow">EMPLACEMENT SÉLECTIONNÉ</div><h3>Boîte {activeLocation.code}</h3></div><span className={`status-pill ${activeLocation.status === "Pleine" ? "status-red" : activeLocation.status === "Presque pleine" ? "status-amber" : "status-green"}`}>{activeLocation.status}</span></div><div className="location-crumb"><span>Siège central</span><ChevronRight size={14} /><span>Salle des archives A</span><ChevronRight size={14} /><span>Rayonnage R03</span><ChevronRight size={14} /><strong>{activeLocation.code}</strong></div><div className="shelf-visual"><div className="shelf-label">RAYONNAGE R03 <span>· ÉTAGÈRE E02</span></div><div className="shelf-boxes">{archiveLocations.slice(0, 5).map((location) => <button key={location.code} onClick={() => setActiveLocation(location)} className={`shelf-box ${activeLocation.code === location.code ? "selected" : ""} ${location.status === "Pleine" ? "full" : ""}`} type="button"><PackageOpen size={18} /><span>{location.code}</span></button>)}</div><div className="shelf-board" /></div><div className="location-details-grid"><div><small>Capacité</small><strong>{activeLocation.contents} <span>/ {activeLocation.capacity} dossiers</span></strong></div><div><small>Taux d’occupation</small><strong>{Math.round(activeLocation.contents / activeLocation.capacity * 100)} %</strong></div><div><small>Dernier inventaire</small><strong>18 nov. 2026</strong></div><div><small>Responsable</small><strong>A. Bemba</strong></div></div><button className="button-secondary location-action" onClick={() => onNavigate("search")} type="button"><FileSearch size={15} />Rechercher dans cet emplacement</button></section>
+    <div className="physical-metrics"><div className="physical-metric"><span className="metric-square navy"><Archive size={17} /></span><span><strong>{locations.length}</strong><small>emplacements</small></span></div><div className="physical-metric"><span className="metric-square green"><Boxes size={17} /></span><span><strong>{occupiedCapacity}</strong><small>dossiers et documents</small></span></div><div className="physical-metric"><span className="metric-square amber"><ArrowLeftRight size={17} /></span><span><strong>{activeLoans}</strong><small>prêts actifs</small></span></div><div className="physical-metric"><span className="metric-square slate"><HardDrive size={17} /></span><span><strong>{totalCapacity ? Math.round(occupiedCapacity / totalCapacity * 100) : 0} %</strong><small>capacité occupée</small></span></div></div>
+    <div className="physical-layout"><section className="panel location-panel"><div className="panel-heading"><div><h3>Inventaire des emplacements</h3><p>CASIERS DE L’ORGANISATION ACTIVE</p></div></div><label className="location-search"><Search size={15} /><input value={locationQuery} onChange={(event) => setLocationQuery(event.target.value)} placeholder="Rechercher un casier, lieu ou responsable…" /></label><div className="location-list">{shown.map((location) => {
+      const occupied = occupiedFor(location);
+      const percent = Math.min(occupied / location.capacity * 100, 100);
+      return <button className={`location-row ${activeLocation?.id === location.id ? "selected" : ""}`} key={location.id} onClick={() => setActiveLocationId(location.id)} type="button"><span className="box-symbol"><PackageOpen size={17} /></span><span className="location-row-copy"><strong>Casier {location.code}</strong><small>{location.place} · {location.responsible}</small></span><span className="location-capacity"><span><i style={{ width: `${percent}%` }} /></span><small>{occupied} / {location.capacity}</small></span><ChevronRight size={15} /></button>;
+    })}{!shown.length && <div className="empty-row">Aucun emplacement trouvé.</div>}</div>
+      {canManage && <form className="physical-create-form" onSubmit={submitLocation}><strong>Ajouter un casier</strong><div className="physical-create-grid"><label>Code<input required maxLength={24} value={newLocation.code} onChange={(event) => setNewLocation({ ...newLocation, code: event.target.value })} placeholder="Ex. B-09" /></label><label>Capacité<input required min="1" step="1" type="number" value={newLocation.capacity} onChange={(event) => setNewLocation({ ...newLocation, capacity: event.target.value })} placeholder="Ex. 40" /></label><label>Emplacement<input required maxLength={100} value={newLocation.place} onChange={(event) => setNewLocation({ ...newLocation, place: event.target.value })} placeholder="Salle, rayon, étagère…" /></label><label>Responsable<input required maxLength={80} value={newLocation.responsible} onChange={(event) => setNewLocation({ ...newLocation, responsible: event.target.value })} placeholder="Nom du responsable" /></label></div><button className="button-primary" type="submit"><Plus size={15} />Créer le casier</button></form>}
+      <div className="location-note"><LockKeyhole size={14} />Les quantités de départ proviennent de l’inventaire fictif; les documents liés sont comptés en plus.</div></section>
+      <section className="panel location-detail">{activeLocation ? <>
+        <div className="location-map-header"><div><div className="eyebrow">EMPLACEMENT SÉLECTIONNÉ</div><h3>Casier {activeLocation.code}</h3></div><span className={`status-pill ${occupiedFor(activeLocation) >= activeLocation.capacity ? "status-red" : occupiedFor(activeLocation) / activeLocation.capacity >= .8 ? "status-amber" : "status-green"}`}>{occupiedFor(activeLocation) >= activeLocation.capacity ? "Plein" : occupiedFor(activeLocation) / activeLocation.capacity >= .8 ? "Presque plein" : "Disponible"}</span></div>
+        <div className="location-crumb"><span>{activeLocation.place}</span><ChevronRight size={14} /><strong>{activeLocation.code}</strong></div>
+        <div className="location-details-grid"><div><small>Occupation</small><strong>{occupiedFor(activeLocation)} <span>/ {activeLocation.capacity} unités</span></strong></div><div><small>Taux d’occupation</small><strong>{Math.min(Math.round(occupiedFor(activeLocation) / activeLocation.capacity * 100), 100)} %</strong></div><div><small>Responsable</small><strong>{activeLocation.responsible}</strong></div><div><small>Documents liés</small><strong>{linkedDocuments.length}</strong></div></div>
+        <div className="folder-documents-heading"><strong>Documents archivés ici</strong><span>{linkedDocuments.length}</span></div>{linkedDocuments.map((document) => <button className="search-result-row" key={document.id} onClick={() => onDocument(document)} type="button"><span className="file-icon pdf"><FileText size={15} /></span><span><strong>{document.title}</strong><small>{document.reference} · {document.category}</small></span><span className={`status-pill ${document.status === "Archivé" ? "status-green" : "status-amber"}`}>{document.status}</span><ChevronRight size={15} /></button>)}{!linkedDocuments.length && <div className="empty-documents">Aucun document Archivia n’est encore lié à ce casier.</div>}
+        {canManage && activeLocation.contents === 0 && linkedDocuments.length === 0 && <button className="button-secondary location-action" onClick={() => { if (window.confirm(`Supprimer le casier ${activeLocation.code} ?`)) onDeleteLocation(activeLocation.id); }} type="button"><Trash2 size={15} />Supprimer ce casier vide</button>}
+      </> : <div className="empty-documents">Créez ou sélectionnez un casier pour consulter son inventaire.</div>}</section>
     </div>
   </>;
 }
@@ -1416,14 +1602,85 @@ function WorkflowPage({ pending, archived, corrections, folders, onDecide, onOpe
   </>;
 }
 
-function ScanningPage({ onImport }: { onImport: () => void }) {
-  return <div className="scan-layout"><section className="panel scan-main"><div className="scan-stepper"><span className="current"><i>1</i> Préparer le lot</span><b /><span><i>2</i> Indexer</span><b /><span><i>3</i> Soumettre</span></div><button className="scan-dropzone" onClick={onImport} type="button"><span><Upload size={23} /></span><strong>Ajouter des documents au lot</strong><small>PDF, JPEG, PNG ou TIFF · 20 Mo maximum par fichier</small><em>Parcourir les fichiers</em></button><div className="scan-guidance"><ShieldCheck size={17} /><span><strong>Indexation maîtrisée</strong>Associez chaque fichier à un dossier et une catégorie avant soumission au circuit de validation.</span></div></section><aside className="panel scan-aside"><div className="panel-heading"><div><h3>À propos de la numérisation</h3><p>Traitement du lot de démonstration</p></div></div><div className="scan-aside-list"><div><span className="scan-aside-icon"><FileText size={16} /></span><span><strong>Fichiers acceptés</strong><small>PDF, JPG, PNG, TIFF</small></span></div><div><span className="scan-aside-icon"><LockKeyhole size={16} /></span><span><strong>Contrôle de format</strong><small>Rejet des formats exécutables et non pris en charge</small></span></div><div><span className="scan-aside-icon"><ClipboardCheck size={16} /></span><span><strong>Étape suivante</strong><small>Indexation puis examen par un validateur</small></span></div></div><div className="scan-mode-note"><strong>Mode local</strong><span>Le fichier sélectionné est prévisualisable dans cette session uniquement. Aucune copie n’est envoyée à un serveur.</span></div></aside></div>;
+function ScanningPage({ onImport }: { onImport: (file: File, mergedPdf: boolean) => void }) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [mergedFile, setMergedFile] = useState<File | null>(null);
+  const [isMerging, setIsMerging] = useState(false);
+  const [error, setError] = useState("");
+  const selectedFile = mergedFile ?? (files.length === 1 ? files[0] : null);
+
+  function selectFiles(event: React.ChangeEvent<HTMLInputElement>) {
+    const selection = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    const invalidFile = selection.find((file) => (
+      (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf"))
+      || file.size > 20 * 1024 * 1024
+    ));
+    if (invalidFile) {
+      setFiles([]);
+      setMergedFile(null);
+      setError(invalidFile.size > 20 * 1024 * 1024
+        ? `« ${invalidFile.name} » dépasse la limite de 20 Mo.`
+        : `« ${invalidFile.name} » n’est pas un PDF.`);
+      return;
+    }
+    setFiles(selection);
+    setMergedFile(null);
+    setError("");
+  }
+
+  async function mergeFiles() {
+    setIsMerging(true);
+    setError("");
+    try {
+      setMergedFile(await mergePdfFiles(files));
+    } catch (mergeError) {
+      setError(mergeError instanceof Error ? mergeError.message : "La fusion des PDF a échoué.");
+    } finally {
+      setIsMerging(false);
+    }
+  }
+
+  function continueToIndexing() {
+    if (!selectedFile) return;
+    onImport(selectedFile, mergedFile !== null);
+    setFiles([]);
+    setMergedFile(null);
+    setError("");
+  }
+
+  return <div className="scan-layout">
+    <section className="panel scan-main">
+      <div className="scan-stepper"><span className="current"><i>1</i> Préparer le lot</span><b /><span><i>2</i> Indexer</span><b /><span><i>3</i> Soumettre</span></div>
+      <div className="scan-dropzone">
+        <span><Upload size={23} /></span>
+        <strong>Ajouter des documents PDF au lot</strong>
+        <small>Sélectionnez un ou plusieurs PDF · 20 Mo maximum par fichier</small>
+        <input ref={fileInputRef} className="scan-file-input" type="file" accept=".pdf,application/pdf" multiple onChange={selectFiles} />
+        <button className="button-secondary" onClick={() => fileInputRef.current?.click()} type="button"><Upload size={15} />Choisir des fichiers PDF</button>
+      </div>
+      {files.length > 0 && <div className="scan-selected-files">
+        <div className="scan-selected-heading"><strong>{files.length} fichier(s) sélectionné(s)</strong><button className="text-action" onClick={() => { setFiles([]); setMergedFile(null); setError(""); }} type="button">Vider la sélection</button></div>
+        {files.map((file, index) => <div className="scan-file-row" key={`${file.name}-${index}`}><FileText size={15} /><span>{file.name}</span><small>{(file.size / 1024 / 1024).toFixed(2)} Mo</small></div>)}
+      </div>}
+      {error && <p className="form-error">{error}</p>}
+      {files.length > 1 && <div className="scan-merge-actions">
+        <button className="button-primary" disabled={isMerging} onClick={() => void mergeFiles()} type="button"><FileArchive size={16} />{isMerging ? "Fusion en cours…" : mergedFile ? "Fusionner à nouveau les PDF" : "Fusionner les PDF en un seul document"}</button>
+        <span>Les pages seront assemblées dans l’ordre des fichiers sélectionnés.</span>
+      </div>}
+      {mergedFile && <div className="scan-merged-result"><Check size={16} /><span><strong>PDF fusionné prêt</strong>{mergedFile.name} · {(mergedFile.size / 1024 / 1024).toFixed(2)} Mo</span></div>}
+      {selectedFile && <button className="button-primary scan-submit-button" onClick={continueToIndexing} type="button"><Upload size={15} />Continuer vers l’indexation et la soumission</button>}
+      <div className="scan-guidance"><ShieldCheck size={17} /><span><strong>Indexation maîtrisée</strong>Associez le document final à un dossier et une catégorie avant soumission au circuit de validation.</span></div>
+    </section>
+    <aside className="panel scan-aside"><div className="panel-heading"><div><h3>À propos de la numérisation</h3><p>Traitement du lot de démonstration</p></div></div><div className="scan-aside-list"><div><span className="scan-aside-icon"><FileText size={16} /></span><span><strong>Fichiers acceptés</strong><small>PDF uniquement pour la fusion, 20 Mo maximum par fichier</small></span></div><div><span className="scan-aside-icon"><LockKeyhole size={16} /></span><span><strong>Traitement local</strong><small>Les pages PDF sont assemblées dans le navigateur</small></span></div><div><span className="scan-aside-icon"><ClipboardCheck size={16} /></span><span><strong>Étape suivante</strong><small>Indexation puis examen par un validateur</small></span></div></div><div className="scan-mode-note"><strong>Mode local</strong><span>La fusion et l’indexation sont réalisées dans ce navigateur. Aucune copie n’est envoyée à un serveur.</span></div></aside>
+  </div>;
 }
 
-function UsersPage({ onProfile }: { onProfile: (profile: UserProfile) => void }) {
+function UsersPage({ services, onProfile }: { services: string[]; onProfile: (profile: UserProfile) => void }) {
   return <>
     <div className="admin-notice"><ShieldCheck size={17} /><span><strong>Huit profils de démonstration</strong> · le changement de profil illustre l’interface et ne constitue pas un contrôle d’accès.</span></div>
-    <section className="panel data-panel"><div className="panel-heading standalone-heading"><div><h3>Profils de démonstration</h3><p>Profils fictifs · Ministère des Finances</p></div><button className="button-secondary small-button" onClick={() => onProfile(demoUsers[0])} type="button"><Users size={15} />Changer de profil actif</button></div><div className="user-grid">{demoUsers.map((user, index) => <div className="user-card" key={user.key}><span className={`user-avatar user-avatar-${index % 5}`}>{user.initials}</span><span className="user-card-copy"><strong>{user.name}</strong><small>{user.role}</small><small>{index === 0 || index === 1 ? "Administration centrale" : departments[index % departments.length]}</small></span><span className={`status-pill ${index === 6 ? "status-gray" : "status-green"}`}>{index === 6 ? "Lecture seule" : "Actif"}</span><button className="row-action" title="Utiliser ce profil de démonstration" onClick={() => onProfile(user)} type="button"><ArrowLeftRight size={15} /></button></div>)}</div><div className="table-footer"><span>Profils fictifs · sans authentification ni contrôle d’accès</span><span>Les changements de profil servent uniquement à la présentation.</span></div></section>
+    <section className="panel data-panel"><div className="panel-heading standalone-heading"><div><h3>Profils de démonstration</h3><p>Profils fictifs · Ministère des Finances</p></div><button className="button-secondary small-button" onClick={() => onProfile(demoUsers[0])} type="button"><Users size={15} />Changer de profil actif</button></div><div className="user-grid">{demoUsers.map((user, index) => <div className="user-card" key={user.key}><span className={`user-avatar user-avatar-${index % 5}`}>{user.initials}</span><span className="user-card-copy"><strong>{user.name}</strong><small>{user.role}</small><small>{index === 0 || index === 1 ? "Administration centrale" : services[index % services.length]}</small></span><span className={`status-pill ${index === 6 ? "status-gray" : "status-green"}`}>{index === 6 ? "Lecture seule" : "Actif"}</span><button className="row-action" title="Utiliser ce profil de démonstration" onClick={() => onProfile(user)} type="button"><ArrowLeftRight size={15} /></button></div>)}</div><div className="table-footer"><span>Profils fictifs · sans authentification ni contrôle d’accès</span><span>Les changements de profil servent uniquement à la présentation.</span></div></section>
   </>;
 }
 
@@ -1522,12 +1779,12 @@ function AuditPage({ activities }: { activities: DemoState["activities"] }) {
   return <><div className="admin-notice"><History size={17} /><span>Journal local de la session · les créations, imports, validations et prêts réalisés ici sont ajoutés à cette liste.</span></div><section className="panel data-panel"><div className="table-scroll"><table><thead><tr><th>Utilisateur</th><th>Action</th><th>Objet</th><th>Date / heure</th><th>Résultat</th></tr></thead><tbody>{activities.map((activity, index) => <tr key={`${activity.subject}-${index}`}><td><span className="table-person"><span className="tiny-avatar">{initials(activity.actor)}</span>{activity.actor}</span></td><td>{activity.action}</td><td><strong className="plain-strong">{activity.subject}</strong></td><td>{activity.time}</td><td><span className="status-pill status-green"><Check size={12} />Succès local</span></td></tr>)}</tbody></table></div><div className="table-footer"><span>{activities.length} opérations récentes</span><span>Non modifiable depuis cette interface</span></div></section></>;
 }
 
-function ReportsPage({ data }: { data: DemoState }) {
-  const rows = categories.map((category) => ({ category, count: data.documents.filter((document) => document.category === category).length })).filter((row) => row.count).sort((a, b) => b.count - a.count);
+function ReportsPage({ data, categories: categoryOptions }: { data: DemoState; categories: string[] }) {
+  const rows = categoryOptions.map((category) => ({ category, count: data.documents.filter((document) => document.category === category).length })).filter((row) => row.count).sort((a, b) => b.count - a.count);
   return <><div className="stats-grid report-stats"><StatCard title="Dossiers" value={formatNumber(data.folders.length)} note="Dans l’espace courant" icon={FolderClosed} tone="icon-blue" /><StatCard title="Documents" value={formatNumber(data.documents.length)} note="Indexés localement" icon={FileText} tone="icon-slate" /><StatCard title="Prêts en cours" value={formatNumber(data.loans.filter((loan) => loan.status === "En circulation").length)} note="Données de démonstration" icon={ArrowLeftRight} tone="icon-green" /><StatCard title="Activité tracée" value={formatNumber(data.activities.length)} note="Dernières opérations" icon={History} tone="icon-amber" /></div><section className="panel report-panel"><div className="panel-heading"><div><h3>Documents par catégorie</h3><p>Comptage calculé à partir des documents de cet espace</p></div><span className="report-source"><Database size={14} />Source : données locales</span></div><div className="report-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={rows} layout="vertical" margin={{ top: 8, right: 24, left: 18, bottom: 0 }}><CartesianGrid horizontal={false} stroke="#edf0f4" /><XAxis type="number" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: "#8290a1" }} /><Tooltip contentStyle={{ border: "1px solid #e8edf2", borderRadius: 9, fontSize: 12 }} /><Bar dataKey="count" fill="#183b5b" radius={[0, 4, 4, 0]} maxBarSize={20} /></BarChart></ResponsiveContainer></div><div className="report-category-list">{rows.map((row) => <div key={row.category}><span>{row.category}</span><strong>{row.count}</strong><div><i style={{ width: `${Math.max(3, row.count / Math.max(...rows.map((item) => item.count)) * 100)}%` }} /></div></div>)}</div></section><button className="button-secondary" onClick={() => { const csv = ["Catégorie;Documents", ...rows.map((row) => `${row.category};${row.count}`)].join("\r\n"); const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" })); link.download = "archivia-rapport-categories.csv"; link.click(); URL.revokeObjectURL(link.href); }} type="button"><Download size={15} />Exporter les indicateurs en CSV</button></>;
 }
 
-function SettingsPage({ org, fileTheme, onFileThemeChange, theme, onThemeChange, textScale, onTextScaleChange, iconScale, onIconScaleChange, language, onLanguageChange, customMenus, onCustomMenusChange, customModules, onCustomModulesChange, modules, onResetDashboardOrder, onSync, onCheckUpdates }: {
+function SettingsPage({ org, fileTheme, onFileThemeChange, theme, onThemeChange, textScale, onTextScaleChange, iconScale, onIconScaleChange, language, onLanguageChange, customMenus, onCustomMenusChange, customModules, onCustomModulesChange, customServices, customCategories, canManageCatalog, onCreateService, onCreateCategory, modules, onResetDashboardOrder, onSync, onCheckUpdates }: {
   org: (typeof organizations)[number]; fileTheme: FileTheme; onFileThemeChange: (theme: FileTheme) => void;
   theme: AppTheme; onThemeChange: (theme: AppTheme) => void;
   textScale: number; onTextScaleChange: (scale: number) => void;
@@ -1535,6 +1792,8 @@ function SettingsPage({ org, fileTheme, onFileThemeChange, theme, onThemeChange,
   language: Language; onLanguageChange: (language: Language) => void;
   customMenus: CustomMenu[]; onCustomMenusChange: (menus: CustomMenu[]) => void;
   customModules: CustomModule[]; onCustomModulesChange: (modules: CustomModule[]) => void;
+  customServices: string[]; customCategories: string[]; canManageCatalog: boolean;
+  onCreateService: (name: string) => boolean; onCreateCategory: (name: string) => boolean;
   modules: { label: string; key: ViewKey; icon: IconType; group: string }[];
   onResetDashboardOrder: () => void; onSync: () => void; onCheckUpdates: () => void;
 }) {
@@ -1543,6 +1802,9 @@ function SettingsPage({ org, fileTheme, onFileThemeChange, theme, onThemeChange,
   const [moduleLabel, setModuleLabel] = useState("");
   const [moduleDescription, setModuleDescription] = useState("");
   const [moduleView, setModuleView] = useState<ViewKey>("folders");
+  const [serviceName, setServiceName] = useState("");
+  const [categoryName, setCategoryName] = useState("");
+  const [catalogError, setCatalogError] = useState("");
   const menuOptions = modules.filter((item) => item.key !== "settings");
 
   function addMenu() {
@@ -1565,6 +1827,18 @@ function SettingsPage({ org, fileTheme, onFileThemeChange, theme, onThemeChange,
     setModuleDescription("");
   }
 
+  function addCatalogEntry(kind: "service" | "category") {
+    const name = kind === "service" ? serviceName.trim() : categoryName.trim();
+    if (!name) return;
+    if (!(kind === "service" ? onCreateService(name) : onCreateCategory(name))) {
+      setCatalogError("Cette valeur existe déjà ou ne peut pas être créée.");
+      return;
+    }
+    if (kind === "service") setServiceName("");
+    else setCategoryName("");
+    setCatalogError("");
+  }
+
   return <div className="settings-workspace" dir={language === "ar" ? "rtl" : "ltr"}>
     <div className="settings-layout">
       <section className="panel settings-main">
@@ -1581,6 +1855,25 @@ function SettingsPage({ org, fileTheme, onFileThemeChange, theme, onThemeChange,
         <div className="settings-placeholder"><Settings2 size={17} /><span>Les règles métier et habilitations réelles requièrent un service serveur.</span></div>
       </section>
     </div>
+    {canManageCatalog && <section className="panel settings-feature-panel">
+      <div className="panel-heading"><div><h3>Services et catégories</h3><p>Créez des éléments propres à cet espace : ils seront disponibles dans les formulaires et les filtres.</p></div><span className="status-pill status-blue">Administration</span></div>
+      <div className="catalog-create-grid">
+        <form className="catalog-create-form" onSubmit={(event) => { event.preventDefault(); addCatalogEntry("service"); }}>
+          <label>Nouveau service<input value={serviceName} onChange={(event) => setServiceName(event.target.value)} maxLength={80} placeholder="Ex. Direction des archives" /></label>
+          <button className="button-primary" disabled={!serviceName.trim()} type="submit"><Plus size={15} />Créer le service</button>
+        </form>
+        <form className="catalog-create-form" onSubmit={(event) => { event.preventDefault(); addCatalogEntry("category"); }}>
+          <label>Nouvelle catégorie<input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} maxLength={80} placeholder="Ex. Dossiers techniques" /></label>
+          <button className="button-primary" disabled={!categoryName.trim()} type="submit"><Plus size={15} />Créer la catégorie</button>
+        </form>
+      </div>
+      {catalogError && <p className="form-error">{catalogError}</p>}
+      <div className="catalog-current-lists">
+        <div><strong>Services ajoutés</strong>{customServices.length ? <ul>{customServices.map((service) => <li key={service}>{service}</li>)}</ul> : <small>Aucun service ajouté</small>}</div>
+        <div><strong>Catégories ajoutées</strong>{customCategories.length ? <ul>{customCategories.map((category) => <li key={category}>{category}</li>)}</ul> : <small>Aucune catégorie ajoutée</small>}</div>
+      </div>
+      <div className="form-hint"><LockKeyhole size={15} />Ces listes sont enregistrées localement pour l’organisation active et disponibles dans les filtres et formulaires de classement.</div>
+    </section>}
     <section className="panel settings-feature-panel">
       <div className="panel-heading"><div><h3>Synchronisation et mises à jour</h3><p>Actions administratives de l’espace client</p></div><span className="status-pill status-gray">Services non configurés</span></div>
       <div className="settings-service-grid">
@@ -1620,15 +1913,17 @@ function SettingsPage({ org, fileTheme, onFileThemeChange, theme, onThemeChange,
   </div>;
 }
 
-function DocumentDetail({ document: item, folder, fileUrl, onEdit, onDecide }: {
+function DocumentDetail({ document: item, folder, physicalLocations, fileUrl, onEdit, onDecide }: {
   document: DocumentRecord;
   folder?: FolderRecord;
+  physicalLocations: PhysicalLocationRecord[];
   fileUrl?: string;
   onEdit: (document: DocumentRecord) => void;
   onDecide: (document: DocumentRecord, decision: "approve" | "correction") => void;
 }) {
   const isImage = /\.(png|jpe?g|tiff?)$/i.test(item.fileName);
-  return <div className="document-detail"><div className="document-preview">{fileUrl ? isImage ? <Image src={fileUrl} alt={`Aperçu de ${item.title}`} width={600} height={400} unoptimized /> : <iframe src={fileUrl} title={`Aperçu de ${item.title}`} /> : <div className="preview-unavailable"><FileText size={32} /><strong>Aucun fichier binaire disponible</strong><span>Ce document provient du jeu de données local. Les fichiers d’exemple sont des métadonnées fictives.</span></div>}</div><div className="document-metadata"><div><small>Titre</small><strong>{item.title}</strong></div><div><small>Référence</small><strong>{item.reference}</strong></div><div><small>Catégorie</small><strong>{item.category}</strong></div><div><small>Dossier associé</small><strong>{folder?.title ?? "Non classé"}</strong></div><div><small>Service responsable</small><strong>{item.department}</strong></div><div><small>Version</small><strong>{item.version}</strong></div><div><small>Confidentialité</small><strong><LockKeyhole size={13} />{item.confidentiality}</strong></div><div><small>Statut</small><strong>{item.status}</strong></div></div><div className="detail-actions"><button className="button-secondary" onClick={() => onEdit(item)} type="button"><Settings2 size={15} />Modifier les métadonnées</button>{fileUrl && <a className="button-secondary" href={fileUrl} download={item.fileName}><Download size={15} />Télécharger</a>}{item.status === "En attente" && <><button className="button-secondary" onClick={() => onDecide(item, "correction")} type="button"><XCircle size={15} />Demander une correction</button><button className="button-primary" onClick={() => onDecide(item, "approve")} type="button"><Check size={15} />Valider et archiver</button></>}</div><div className="detail-local-note"><LockKeyhole size={14} />Consultation locale de démonstration · historique réel de fichier non disponible pour ce document fictif.</div></div>;
+  const physicalLocation = physicalLocations.find((location) => location.id === item.physicalLocationId);
+  return <div className="document-detail"><div className="document-preview">{fileUrl ? isImage ? <Image src={fileUrl} alt={`Aperçu de ${item.title}`} width={600} height={400} unoptimized /> : <iframe src={fileUrl} title={`Aperçu de ${item.title}`} /> : <div className="preview-unavailable"><FileText size={32} /><strong>Aucun fichier binaire disponible</strong><span>Ce document provient du jeu de données local. Les fichiers d’exemple sont des métadonnées fictives.</span></div>}</div><div className="document-metadata"><div><small>Titre</small><strong>{item.title}</strong></div><div><small>Référence</small><strong>{item.reference}</strong></div><div><small>Catégorie</small><strong>{item.category}</strong></div><div><small>Dossier associé</small><strong>{folder?.title ?? "Non classé"}</strong></div><div><small>Service responsable</small><strong>{item.department}</strong></div><div><small>Emplacement physique</small><strong>{physicalLocation ? `${physicalLocation.code} · ${physicalLocation.place}` : "Numérique uniquement"}</strong></div><div><small>Version</small><strong>{item.version}</strong></div><div><small>Confidentialité</small><strong><LockKeyhole size={13} />{item.confidentiality}</strong></div><div><small>Statut</small><strong>{item.status}</strong></div></div><div className="detail-actions"><button className="button-secondary" onClick={() => onEdit(item)} type="button"><Settings2 size={15} />Modifier les métadonnées</button>{fileUrl && <a className="button-secondary" href={fileUrl} download={item.fileName}><Download size={15} />Télécharger</a>}{item.status === "En attente" && <><button className="button-secondary" onClick={() => onDecide(item, "correction")} type="button"><XCircle size={15} />Demander une correction</button><button className="button-primary" onClick={() => onDecide(item, "approve")} type="button"><Check size={15} />Valider et archiver</button></>}</div><div className="detail-local-note"><LockKeyhole size={14} />Consultation locale de démonstration · historique réel de fichier non disponible pour ce document fictif.</div></div>;
 }
 
 function FolderDetail({ folder, documents, onDocument, onEdit, onToggleStatus }: {
